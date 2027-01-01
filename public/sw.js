@@ -42,7 +42,7 @@ self.addEventListener('push', (event) => {
   const title = payload.title || `${aliasPrefix}${base.title}`;
   const body = payload.body || base.body;
   const tag = payload.tag || `siestica-${stage}`;
-  const targetUrl = typeof payload.url === 'string' && payload.url.startsWith('/') ? payload.url : '/hoy';
+  const targetUrl = typeof payload.url === 'string' && payload.url.startsWith('/') && !payload.url.startsWith('//') ? payload.url : '/hoy';
 
   event.waitUntil(
     self.registration.showNotification(title, {
@@ -58,7 +58,8 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = event.notification.data?.url || '/hoy';
+  const raw = event.notification.data?.url;
+  const targetUrl = typeof raw === 'string' && raw.startsWith('/') && !raw.startsWith('//') ? raw : '/hoy';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
@@ -78,4 +79,44 @@ self.addEventListener('notificationclick', (event) => {
       return undefined;
     })
   );
+});
+
+// Solo documentos estáticos de la PWA y recursos públicos del mismo origen.
+const SHELL_CACHE = 'siestica-shell-h038-v1';
+const SHELL_ROUTES = new Set(['/hoy', '/historial', '/perfil', '/hogar', '/acceso', '/importar']);
+self.addEventListener('fetch', event => {
+  const req = event.request;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin || url.search || req.headers.get('authorization')) return;
+  const navigation = req.mode === 'navigate' && SHELL_ROUTES.has(url.pathname);
+  const asset = url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/icons/') || url.pathname === '/manifest.webmanifest';
+  if (!navigation && !asset) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(SHELL_CACHE);
+    try {
+      const response = await fetch(req);
+      if (response.ok && response.type === 'basic') await cache.put(req, response.clone());
+      return response;
+    } catch (error) {
+      const stored = await cache.match(req);
+      if (stored) return stored;
+      if (navigation) return new Response('Abre previamente esta pantalla con conexión para usarla sin red.', {status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}});
+      throw error;
+    }
+  })());
+});
+
+// Cachear la pantalla de arranque y sus recursos estáticos durante instalación.
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    try {
+      const cache = await caches.open(SHELL_CACHE);
+      const response = await fetch('/hoy', {credentials:'omit'});
+      if (!response.ok) return;
+      const html = await response.clone().text();
+      await cache.put('/hoy', response);
+      const paths = [...new Set([...html.matchAll(/(?:src|href)="(\/_next\/static\/[^"?]+)"/g)].map(m=>m[1]))];
+      await Promise.allSettled(paths.map(path=>cache.add(path)));
+    } catch { /* el siguiente acceso con red completará la caché */ }
+  })());
 });

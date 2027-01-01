@@ -1643,3 +1643,7 @@ dialog.app-dialog::backdrop {
     padding-inline: 14px;
   }
 }
+
+.stats-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.stats-summary dt { font-size: .85rem; opacity: .8; }
+.stats-summary dd { margin: 6px 0 0; font-weight: 700; }

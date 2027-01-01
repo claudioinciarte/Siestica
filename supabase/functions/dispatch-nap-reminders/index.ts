@@ -37,6 +37,11 @@ Deno.serve(async (req: Request) => {
     });
   }
 
+  // verify_jwt no distingue por sí solo usuarios normales del planificador autorizado.
+  const dispatchSecret = Deno.env.get("DISPATCH_SECRET");
+  if (!dispatchSecret || req.headers.get("x-siestica-dispatch") !== dispatchSecret) {
+    return new Response(JSON.stringify({error:"DISPATCH_UNAUTHORIZED"}), {status:403,headers:{"Content-Type":"application/json"}});
+  }
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   const vapidPublicKey = Deno.env.get("VAPID_PUBLIC_KEY");
@@ -90,7 +95,7 @@ Deno.serve(async (req: Request) => {
       body: copy.body,
       showName: row.show_name,
       childAlias: row.show_name ? row.child_alias : null,
-      tag: `siestica-${row.stage}`,
+      tag: `siestica-${row.delivery_id}`,
       url: "/hoy",
     });
 

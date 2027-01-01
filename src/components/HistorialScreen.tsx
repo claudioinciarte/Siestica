@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { SleepStatistics } from './SleepStatistics';
 import { AppShell } from './AppShell';
 import { ChildSelector } from './ChildSelector';
 import { CunaLunarMark } from './CunaLunarMark';
@@ -11,6 +12,8 @@ import { SyncSessionBar, formatEventAttribution } from './SyncSessionBar';
 import { useSiestica } from '@/data/SiesticaContext';
 import { SleepEvent } from '@/domain/types';
 import {
+  buildIsoForLocalDayTime,
+  formatLocalHHMM as localClock,
   computeNapNetSeconds,
   computeTotalPauseSeconds,
   eventKindLabel,
@@ -34,7 +37,6 @@ export function HistorialScreen() {
     activeEvents,
     activeLocalDate,
     completeDaysCount,
-    projection,
     nowMs,
     nowIso,
     setActiveChildId,
@@ -43,11 +45,15 @@ export function HistorialScreen() {
     handleDeleteEvent,
   } = useSiestica();
 
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const historyDate = selectedDate ?? activeLocalDate;
+  const dayEvents = activeEvents.filter(e => e.localDate === historyDate);
+  const changeDate = (date: string) => { setSelectedDate(date); if (state.clockMode === "simulated") setSimulatedDate(date); };
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<SleepEvent | null>(null);
   const [toDelete, setToDelete] = useState<SleepEvent | null>(null);
 
-  const completedNapSeconds = projection.todayEvents
+  const completedNapSeconds = dayEvents
     .filter((e) => e.kind === 'NAP' && e.endedAt !== null)
     .reduce((acc, evt) => acc + computeNapNetSeconds(evt, nowMs), 0);
 
@@ -82,7 +88,7 @@ export function HistorialScreen() {
             type="button"
             className="btn-chip"
             aria-label="Día anterior"
-            onClick={() => setSimulatedDate(shiftCalendarDate(activeLocalDate, -1))}
+            onClick={() => changeDate(shiftCalendarDate(historyDate, -1))}
           >
             ←
           </button>
@@ -93,25 +99,26 @@ export function HistorialScreen() {
             id="historial-fecha"
             type="date"
             className="field-input"
-            value={activeLocalDate}
+            value={historyDate}
             onChange={(e) => {
-              if (e.target.value) setSimulatedDate(e.target.value);
+              if (e.target.value) changeDate(e.target.value);
             }}
           />
           <button
             type="button"
             className="btn-chip"
             aria-label="Día siguiente"
-            onClick={() => setSimulatedDate(shiftCalendarDate(activeLocalDate, 1))}
+            onClick={() => changeDate(shiftCalendarDate(historyDate, 1))}
           >
             →
           </button>
         </div>
       </section>
 
+      <SleepStatistics events={activeEvents} date={historyDate} timezone={activeChild.timezone} />
       <section className="agenda-card" aria-label="Eventos registrados">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-          <h2 style={{ margin: 0 }}>Eventos · {activeLocalDate}</h2>
+          <h2 style={{ margin: 0 }}>Eventos · {historyDate}</h2>
           <button
             type="button"
             className="btn btn-primary"
@@ -125,13 +132,13 @@ export function HistorialScreen() {
           </button>
         </div>
 
-        {projection.todayEvents.length === 0 ? (
+        {dayEvents.length === 0 ? (
           <p className="status-subtitle" style={{ textAlign: 'left' }}>
-            Sin registros en {activeLocalDate} para {activeChild.alias}.
+            Sin registros en {historyDate} para {activeChild.alias}.
           </p>
         ) : (
           <ol className="event-list">
-            {projection.todayEvents.map((evt) => {
+            {dayEvents.map((evt) => {
               const startStr = formatLocalHHMM(evt.startedAt, activeChild.timezone);
               const endStr = evt.endedAt
                 ? formatLocalHHMM(evt.endedAt, activeChild.timezone)
@@ -198,7 +205,7 @@ export function HistorialScreen() {
         open={dialogOpen}
         childId={activeChild.id}
         timezone={activeChild.timezone}
-        defaultTimeIso={nowIso}
+        defaultTimeIso={historyDate === activeLocalDate ? nowIso : buildIsoForLocalDayTime(historyDate, localClock(nowIso,activeChild.timezone),activeChild.timezone)}
         existingEvents={activeEvents}
         editingEvent={editing}
         onClose={() => {

@@ -57,6 +57,9 @@ export function saveLocalReminderSettings(
   }
 }
 
+export function clearAccountReminderSettings(accountId: string): void {
+  try { const prefix = `${REMINDER_PREFS_PREFIX}${accountId}:`; for (let i=localStorage.length-1;i>=0;i--) { const key=localStorage.key(i); if(key?.startsWith(prefix)) localStorage.removeItem(key); } } catch { /* local storage unavailable */ }
+}
 export function getNotificationSupport(): {
   supported: boolean;
   pushSupported: boolean;

@@ -2,6 +2,7 @@
 
 import { useId, useState } from 'react';
 import Link from 'next/link';
+import { HouseholdBackup } from './HouseholdBackup';
 import { AppShell } from './AppShell';
 import { CunaLunarMark } from './CunaLunarMark';
 import { useSupabaseAuth } from '@/data/SupabaseAuthContext';
@@ -133,7 +134,7 @@ export function HogarScreen() {
     if (
       pendingCount > 0 &&
       !window.confirm(
-        `Hay ${pendingCount} operaciones locales pendientes. ¿Seguro que quieres cerrar sesión?`
+        `Hay ${pendingCount} operaciones locales pendientes que se eliminarán de este dispositivo al cerrar sesión. ¿Seguro que quieres hacerlo?`
       )
     ) {
       return;
@@ -379,6 +380,7 @@ export function HogarScreen() {
           </section>
         </>
       )}
+      <HouseholdBackup key={activeHousehold?.id ?? user?.id ?? "none"} />
     </AppShell>
   );
 }

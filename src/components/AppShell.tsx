@@ -1,5 +1,8 @@
 'use client';
 
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import { useSupabaseAuth } from '@/data/SupabaseAuthContext';
 import React, { createContext, useCallback, useContext, useState } from 'react';
 import { BottomTabs } from './BottomTabs';
 import { FloatingMiniBar } from './FloatingMiniBar';
@@ -28,6 +31,7 @@ export function useActionSheet(): ActionSheetContextValue {
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const {
+    cloudReady,
     activeChild,
     activeEvents,
     nowIso,
@@ -35,6 +39,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     handleDeleteEvent,
   } = useSiestica();
 
+  const { user, loading } = useSupabaseAuth();
+  const pathname = usePathname();
+  const accountRoute = ['/acceso', '/recuperar', '/hogar'].includes(pathname);
+  const locked = loading || Boolean(user && !cloudReady);
   const [sheet, setSheet] = useState<SheetRequest>({ open: false, mode: 'menu' });
   const [manualState, setManualState] = useState<{
     open: boolean;
@@ -66,15 +74,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <ActionSheetContext.Provider value={{ openMenu, openKind, openEditEvent }}>
       <div className="app-shell">
         <main className="app-main" id="contenido-principal">
-          {children}
+          {locked && !accountRoute ? <section className="agenda-card actions-stack"><h2>{loading ? "Cargando sesión…" : "Selecciona un bebé de tu hogar"}</h2><p>No se muestran datos de otra sesión ni del modo de ejemplo.</p><Link className="btn btn-primary" href="/hogar">Gestionar hogar</Link></section> : children}
         </main>
 
-        <div className="floating-chrome">
+        {!locked && <div className="floating-chrome">
           <FloatingMiniBar onOpenKind={openKind} onOpenMenu={openMenu} />
           <BottomTabs onOpenPlus={openMenu} />
-        </div>
+        </div>}
 
-        <ActionSheetDialog
+        {!locked && <><ActionSheetDialog
           request={sheet}
           onClose={() => setSheet((prev) => ({ ...prev, open: false }))}
           onSelectMode={setSheet}
@@ -109,7 +117,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             if (toDelete) handleDeleteEvent(toDelete.id);
             setToDelete(null);
           }}
-        />
+        /></>}
       </div>
     </ActionSheetContext.Provider>
   );

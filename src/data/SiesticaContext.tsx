@@ -55,7 +55,6 @@ import {
   buildIsoForLocalDayTime,
   formatLocalDate,
   formatLocalHHMM,
-  formatMinutesEs,
   shiftIsoMinutes,
   validateEventInput,
 } from '@/domain/time';
@@ -70,9 +69,12 @@ import {
   applySyncCommandRpc,
   commitImportRpc,
   fetchChildEvents,
+  fetchUserHouseholds,
+  fetchHouseholdChildren,
   isUuid,
   publishForecastRpc,
   saveChildRpc,
+  toStableUuid,
 } from './supabaseRemote';
 import {
   DevicePersistRecord,
@@ -89,8 +91,10 @@ import {
   writeCanonicalAndDeviceToIdb,
   withHouseholdLock,
 } from './indexedDbStore';
+import { cloudAck, cloudScope, clearCloudUser, readCloud, writeCloud, type CloudRecord } from './cloudStore';
 
 interface RuntimeStoreSnapshot {
+  scope: string;
   caregiverId: CaregiverId;
   isOffline: boolean;
   activeChildId: string;
@@ -108,6 +112,7 @@ interface RuntimeStoreSnapshot {
 const INITIAL_CANONICAL = createInitialCanonicalState();
 
 const SERVER_SNAPSHOT: RuntimeStoreSnapshot = {
+  scope: "demo",
   caregiverId: 'caregiver-a',
   isOffline: false,
   activeChildId: 'child-luna',
@@ -182,6 +187,7 @@ function buildDeviceRecordFromSnapshot(snap: RuntimeStoreSnapshot): DevicePersis
 async function hydrateFromIdbForCaregiver(targetCaregiverId: CaregiverId): Promise<void> {
   const canonical = await readCanonicalFromIdb();
   const device = await readDeviceRecordFromIdb(targetCaregiverId, canonical);
+  if (getRuntimeClientSnapshot().scope !== "demo") return;
   const storedTheme = readStoredThemePreference();
   applyThemePreference(storedTheme);
 
@@ -247,6 +253,7 @@ type DispatchResult =
   | { status: 'error'; error: string };
 
 interface SiesticaContextValue {
+  cloudReady: boolean;
   state: AppState;
   caregiver: CaregiverProfile;
   isOffline: boolean;
@@ -271,10 +278,7 @@ interface SiesticaContextValue {
   discardOutboxCommand: (commandId: string) => Promise<{ ok: boolean; error?: string }>;
   dismissSyncNotice: () => void;
   setActiveChildId: (childId: string) => void;
-  updateChildProfile: (patch: { id: string; alias: string; birthDate: string | null }) => {
-    ok: boolean;
-    error?: string;
-  };
+  updateChildProfile: (patch: { id: string; alias: string; birthDate: string | null }) => Promise<{ ok: boolean; error?: string }>;
   setTheme: (theme: ThemePreference) => void;
   setSyncStatus: (status: SyncStatus) => void;
   setClockMode: (mode: 'simulated' | 'live') => void;
@@ -306,75 +310,117 @@ interface SiesticaContextValue {
 const SiesticaContext = createContext<SiesticaContextValue | null>(null);
 
 export function SiesticaProvider({ children }: { children: React.ReactNode }) {
-  const { user, activeHousehold, remoteChildren, realtimeTick, refreshHouseholdData } =
+  const { user, loading, activeHousehold, remoteChildren, realtimeTick, refreshHouseholdData } =
     useSupabaseAuth();
-  const snap = useSyncExternalStore(
+  const rawSnap = useSyncExternalStore(
     subscribeRuntimeStore,
     getRuntimeClientSnapshot,
     getRuntimeServerSnapshot
   );
   const [liveTickMs, setLiveTickMs] = useState<number>(() => Date.parse(INITIAL_NOW_ISO));
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
-  const isCloudMode = Boolean(user && activeHousehold && remoteChildren.length > 0);
+  const scope = user && activeHousehold && remoteChildren.length > 0 ? cloudScope(user.id, activeHousehold.id) : user || loading ? 'blocked' : 'demo';
+  const snap = rawSnap.scope === scope ? rawSnap : SERVER_SNAPSHOT;
+  const isCloudMode = scope !== 'blocked' && scope !== 'demo';
+  const cloudReady = isCloudMode && rawSnap.scope === scope && rawSnap.baseCanonical.children.some(c => isUuid(c.id));
 
-  const syncRemoteCanonical = useCallback(async () => {
+  const fetchCloudBase = useCallback(async (): Promise<CanonicalHouseholdState> => {
     const client = getSupabaseClient();
-    if (!client || !user || !activeHousehold || remoteChildren.length === 0) return;
-    try {
-      const eventsEntries = await Promise.all(
-        remoteChildren.map(async (child) => {
-          const evts = await fetchChildEvents(client, child.id);
-          return [child.id, evts] as const;
-        })
-      );
-      const eventsByChild: Record<string, SleepEvent[]> = {};
-      const forecastsByChild: Record<string, ReturnType<typeof computeDemoForecast>> = {};
-      const revisionByChild: Record<string, number> = {};
-      const hydratedChildren: ChildProfile[] = [];
-      const todayIso = new Date().toISOString();
-
-      for (const child of remoteChildren) {
-        const evts = eventsEntries.find(([id]) => id === child.id)?.[1] ?? [];
-        const completeDays = buildSamplesFromEvents(evts).completeDaysCount;
-        const hydratedChild: ChildProfile = {
-          id: child.id,
-          alias: child.alias,
-          birthDate: child.birthDate,
-          timezone: child.timezone,
-          hasEnoughHistory: completeDays > 0,
-        };
-        hydratedChildren.push(hydratedChild);
-        eventsByChild[child.id] = evts;
-        revisionByChild[child.id] = child.revision;
-        const todayLocal = formatLocalDate(todayIso, child.timezone) || FICTIONAL_DATE;
-        forecastsByChild[child.id] = computeDemoForecast(hydratedChild, evts, todayLocal);
-      }
-
-      setStoreSnapshot((prev) => {
-        const stillValid = hydratedChildren.some((c) => c.id === prev.activeChildId);
-        return {
-          ...prev,
-          activeChildId: stillValid ? prev.activeChildId : hydratedChildren[0].id,
-          baseCanonical: {
-            ...prev.baseCanonical,
-            children: hydratedChildren,
-            eventsByChild,
-            forecastsByChild,
-            revisionByChild,
-            clockMode: 'live',
-            updatedAtMs: Date.now(),
-          },
-        };
-      });
-    } catch {
-      // Conservar último estado conocido ante fallo puntual de red
+    if (!client || !user || !activeHousehold) throw new Error('Selecciona primero un hogar con bebé.');
+    const allowed = await fetchUserHouseholds(client);
+    if (!allowed.some(h => h.id === activeHousehold.id)) {
+      await clearCloudUser(user.id, new Set(allowed.map(h=>h.id)));
+      void refreshHouseholdData();
+      throw new Error('ACCESS_REVOKED');
     }
-  }, [user, activeHousehold, remoteChildren]);
+    const children = await fetchHouseholdChildren(client, activeHousehold.id);
+    if (!children.length) { void refreshHouseholdData(); throw new Error('ACCESS_REVOKED'); }
+    const entries = await Promise.all(children.map(async child => [child, await fetchChildEvents(client, child.id)] as const));
+    const base: CanonicalHouseholdState = { children: [], eventsByChild: {}, forecastsByChild: {}, revisionByChild: {}, appliedCommands: {}, clockMode: 'live', simulatedNowIso: new Date().toISOString(), updatedAtMs: Date.now() };
+    for (const [child, evts] of entries) {
+      const hydrated = { id: child.id, alias: child.alias, birthDate: child.birthDate, timezone: child.timezone, hasEnoughHistory: buildSamplesFromEvents(evts).completeDaysCount > 0 };
+      base.children.push(hydrated); base.eventsByChild[child.id] = evts; base.revisionByChild[child.id] = child.revision;
+      base.forecastsByChild[child.id] = computeDemoForecast(hydrated, evts, formatLocalDate(base.simulatedNowIso, child.timezone) || FICTIONAL_DATE);
+    }
+    return base;
+  }, [user, activeHousehold, refreshHouseholdData]);
+
+  const showCloud = useCallback((record: CloudRecord, notice: string | null = null) => {
+    if (getRuntimeClientSnapshot().scope !== record.scope) return;
+    setStoreSnapshot(prev => ({ ...prev, baseCanonical: record.base, activeChildId: record.base.children.some(c => c.id === record.activeChildId) ? record.activeChildId : record.base.children[0].id,
+      outbox: record.queue, outboxIssues: record.issues, conflictsByChild: record.conflicts, isOffline: !navigator.onLine, syncNotice: notice, storageWarning: false }));
+  }, []);
+
+  const refreshCloud = useCallback(async (existing?: CloudRecord): Promise<CloudRecord> => {
+    const base = await fetchCloudBase();
+    if (getRuntimeClientSnapshot().scope !== scope) throw new Error('La sesión o el hogar han cambiado.');
+    const allowed = new Set(base.children.map(c => c.id));
+    const record = existing ?? await readCloud(scope);
+    const next: CloudRecord = { scope, household: activeHousehold ?? undefined, base, activeChildId: record?.activeChildId ?? base.children[0].id,
+      queue: (record?.queue ?? []).filter(c => allowed.has(c.childId)), issues: record?.issues ?? {}, conflicts: record?.conflicts ?? {} };
+    await writeCloud(next); showCloud(next); return next;
+  }, [scope, activeHousehold, fetchCloudBase, showCloud]);
+
+  // El consumidor debe poseer el bloqueo de almacenamiento. Reintento por commandId estable.
+  const flushCloud = useCallback(async (initial?: CloudRecord): Promise<CloudRecord | undefined> => {
+    const client = getSupabaseClient();
+    let record = initial ?? await readCloud(scope);
+    if (!client || !record || !navigator.onLine || getRuntimeClientSnapshot().scope !== scope) return record;
+    if (record.queue.length) {
+      try {
+        const allowed = await fetchUserHouseholds(client);
+        if (!activeHousehold || !allowed.some(h => h.id === activeHousehold.id)) { void refreshHouseholdData(); return record; }
+      } catch { return record; }
+    }
+    while (record.queue.length && getRuntimeClientSnapshot().scope === scope) {
+      const cmd = record.queue[0];
+      if (record.issues[cmd.commandId] || (record.conflicts[cmd.childId]?.length && cmd.action !== 'resolve_conflict')) break;
+      try {
+        const child = record.base.children.find(c => c.id === cmd.childId);
+        if (!child) break;
+        const result = await applySyncCommandRpc(client, cmd, child.timezone);
+        if (getRuntimeClientSnapshot().scope !== scope) return record;
+        const ack = cloudAck(record, cmd, result);
+        if (result.status !== 'APPLIED' && result.status !== 'ALREADY_ACTIVE') {
+          await writeCloud(ack); showCloud(ack, 'Hay una operación que requiere revisión.'); return ack;
+        }
+        // Mantener el comando durable si se pierde la red después del acuse y antes de actualizar la base.
+        record = await refreshCloud(ack);
+        const forecast = record.base.forecastsByChild[cmd.childId];
+        if (forecast?.anchorEventId && isUuid(forecast.anchorEventId) && result.child_revision != null) {
+          void publishForecastRpc(client, { childId: cmd.childId, revision: result.child_revision, forecast }).catch(() => undefined);
+        }
+      } catch (error) {
+        if (getRuntimeClientSnapshot().scope !== scope) return record;
+        const message = error instanceof Error ? error.message : 'Sin conexión con el servidor';
+        if (/ACCESS_REVOKED|AUTH_REQUIRED|CHILD_NOT_FOUND/.test(message)) {
+          void refreshHouseholdData();
+          setStoreSnapshot(prev => ({ ...SERVER_SNAPSHOT, scope, theme: prev.theme, syncNotice: 'Acceso pendiente de verificar. No se enviaron más cambios.' }));
+        } else showCloud(record, 'Cambios pendientes de sincronizar. Puedes reintentar.');
+        return record;
+      }
+    }
+    return record;
+  }, [scope, activeHousehold, refreshCloud, showCloud, refreshHouseholdData]);
 
   useEffect(() => {
-    if (!isCloudMode) return;
-    void syncRemoteCanonical();
-  }, [isCloudMode, realtimeTick, syncRemoteCanonical]);
+    // Cambiar de contexto nunca reutiliza la base, cola ni conflictos anteriores.
+    if (getRuntimeClientSnapshot().scope !== scope) {
+      setStoreSnapshot(prev => ({ ...SERVER_SNAPSHOT, scope, theme: prev.theme, isOffline: scope !== 'demo' && !navigator.onLine }));
+    }
+    if (!isCloudMode || remoteChildren.length === 0) return;
+    void enqueueStoreOp(async () => {
+      if (getRuntimeClientSnapshot().scope !== scope) return;
+      const cached = await readCloud(scope);
+      if (cached && !navigator.onLine) showCloud(cached);
+      try { await flushCloud(await refreshCloud(cached)); }
+      catch (err) { if (err instanceof Error && err.message === 'ACCESS_REVOKED') { if (getRuntimeClientSnapshot().scope === scope) setStoreSnapshot(prev => ({ ...SERVER_SNAPSHOT, scope, theme: prev.theme })); } else if (cached && !navigator.onLine) showCloud(cached, 'No se pudo actualizar el historial.'); }
+    });
+    const offline = () => { if (getRuntimeClientSnapshot().scope === scope) setStoreSnapshot(prev => ({ ...prev, isOffline: true })); };
+    const online = () => { void refreshHouseholdData(); void enqueueStoreOp(async () => { if (getRuntimeClientSnapshot().scope === scope) await flushCloud(await refreshCloud()); }); };
+    window.addEventListener('offline', offline); window.addEventListener('online', online);
+    return () => { window.removeEventListener('offline', offline); window.removeEventListener('online', online); };
+  }, [scope, isCloudMode, remoteChildren.length, realtimeTick, refreshCloud, flushCloud, refreshHouseholdData, showCloud]);
 
   const announce = useCallback((message: string) => {
     setLiveAnnouncement('');
@@ -382,12 +428,14 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (scope !== "demo") return;
     const initialCaregiver = resolveInitialTabCaregiver();
     enqueueStoreOp(async () => {
-      await hydrateFromIdbForCaregiver(initialCaregiver);
+      if (getRuntimeClientSnapshot().scope === "demo") await hydrateFromIdbForCaregiver(initialCaregiver);
     });
 
     const unsubBroadcast = subscribeSyncMessages(TAB_ID, (msg) => {
+      if (getRuntimeClientSnapshot().scope !== 'demo') return;
       if (msg.type === 'HOUSEHOLD_RESET') {
         enqueueStoreOp(async () => {
           const current = getRuntimeClientSnapshot();
@@ -429,6 +477,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
     };
 
     const onBrowserOffline = () => {
+      if (getRuntimeClientSnapshot().scope !== "demo") return;
       enqueueStoreOp(async () => {
         const next = setStoreSnapshot((prev) => ({
           ...prev,
@@ -440,6 +489,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
     };
 
     const onBrowserOnline = () => {
+      if (getRuntimeClientSnapshot().scope !== "demo") return;
       enqueueStoreOp(async () => {
         const current = getRuntimeClientSnapshot();
         if (!current.isOffline) return;
@@ -480,7 +530,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('offline', onBrowserOffline);
       window.removeEventListener('online', onBrowserOnline);
     };
-  }, []);
+  }, [scope]);
 
   const clockMode = snap.baseCanonical.clockMode;
   const effectiveSimNowIso =
@@ -600,6 +650,39 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
       let result: DispatchResult = { status: 'error', error: 'No se pudo guardar el comando.' };
       const ok = await enqueueStoreOp(async () => {
         const current = getRuntimeClientSnapshot();
+        if (current.scope !== scope || scope === 'blocked') { result = { status: 'error', error: 'Selecciona un hogar autorizado antes de registrar.' }; return; }
+        if (isCloudMode) {
+          const client = getSupabaseClient();
+          const target = remoteChildren.find(c => c.id === cmd.childId);
+          if (!client || !activeHousehold || !target || !cloudReady) { result = { status: 'error', error: 'El bebé no está disponible en este hogar.' }; return; }
+          let record = await readCloud(scope);
+          if (!record) { result = { status: 'error', error: 'No se pudo abrir la copia local.' }; return; }
+          if (cmd.action === 'commit_import' || cmd.action === 'update_child') {
+            if (!navigator.onLine || record.queue.length) { result = { status: 'error', error: 'Conéctate y sincroniza los cambios pendientes antes de continuar.' }; return; }
+            try {
+              if (cmd.action === 'commit_import' && cmd.importedEvents && cmd.importFingerprint) {
+                const response = await commitImportRpc(client, { childId: cmd.childId, fingerprint: cmd.importFingerprint, events: cmd.importedEvents });
+                await refreshCloud(record); result = { status: 'saved', addedCount: response.accepted }; return;
+              }
+              if (cmd.childPatch) {
+                await saveChildRpc(client, { householdId: activeHousehold.id, childId: cmd.childId, alias: cmd.childPatch.alias, birthDate: cmd.childPatch.birthDate, timezone: target.timezone, expectedVersion: target.version });
+                await refreshHouseholdData(); result = { status: 'saved', addedCount: 0 }; return;
+              }
+            } catch (error) { result = { status: 'error', error: error instanceof Error ? error.message : 'No se pudo guardar.' }; return; }
+          }
+          const normalized = buildSyncCommand({ ...cmd, eventId: cmd.eventId ? toStableUuid(cmd.eventId) : undefined,
+            eventDraft: cmd.eventDraft ? { ...cmd.eventDraft, id: toStableUuid(cmd.eventDraft.id) } : undefined });
+          if (normalized.action === 'resolve_conflict') {
+            const previous = record.queue.find(c => c.childId === cmd.childId && c.action === 'finish_nap');
+            record = { ...record, queue: [normalized, ...record.queue.filter(c => c.commandId !== previous?.commandId)], conflicts: { ...record.conflicts, [cmd.childId]: null } };
+          } else record = { ...record, queue: [...record.queue, normalized] };
+          await writeCloud(record); showCloud(record);
+          const flushed = await flushCloud(record);
+          if (getRuntimeClientSnapshot().scope !== scope || !flushed) { result = { status: 'error', error: 'La sesión cambió durante el guardado.' }; return; }
+          result = flushed.issues[normalized.commandId] || flushed?.conflicts[cmd.childId]?.length ? { status: 'error', error: 'La operación requiere revisión.' }
+            : flushed?.queue.some(c => c.commandId === normalized.commandId) ? { status: 'queued' } : { status: 'saved', addedCount: 0 };
+          return;
+        }
         if (current.isOffline) {
           if (cmd.action === 'commit_import') {
             result = { status: 'error', error: 'Conecta el cuidador antes de confirmar la importación.' };
@@ -619,95 +702,6 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
           setStoreSnapshot(() => nextSnap);
           result = { status: 'queued' };
           return;
-        }
-
-        if (isCloudMode && isUuid(cmd.childId)) {
-          const client = getSupabaseClient();
-          if (client && activeHousehold) {
-            try {
-              if (cmd.action === 'commit_import' && cmd.importedEvents && cmd.importFingerprint) {
-                const impRes = await commitImportRpc(client, {
-                  childId: cmd.childId,
-                  fingerprint: cmd.importFingerprint,
-                  events: cmd.importedEvents,
-                });
-                await syncRemoteCanonical();
-                result = { status: 'saved', addedCount: impRes.accepted };
-                return;
-              }
-              if (cmd.action === 'update_child' && cmd.childPatch) {
-                const targetChild = remoteChildren.find((c) => c.id === cmd.childId);
-                await saveChildRpc(client, {
-                  householdId: activeHousehold.id,
-                  alias: cmd.childPatch.alias,
-                  birthDate: cmd.childPatch.birthDate,
-                  timezone: targetChild?.timezone ?? activeHousehold.timezone,
-                  childId: cmd.childId,
-                  expectedVersion: targetChild?.version ?? null,
-                });
-                await refreshHouseholdData();
-                await syncRemoteCanonical();
-                result = { status: 'saved', addedCount: 0 };
-                return;
-              }
-              const targetChild = remoteChildren.find((c) => c.id === cmd.childId);
-              const rpcRes = await applySyncCommandRpc(
-                client,
-                cmd,
-                targetChild?.timezone ?? activeHousehold.timezone
-              );
-              if (rpcRes.status === 'VERSION_CONFLICT') {
-                const options: ConflictOption[] = [
-                  {
-                    id: 'conflict-remote',
-                    label: `Hora guardada (${rpcRes.current_ended_at ? formatLocalHHMM(rpcRes.current_ended_at, targetChild?.timezone ?? 'Europe/Madrid') : 'actual'})`,
-                    endedAt: rpcRes.current_ended_at ?? cmd.atIso ?? nowIso,
-                    author: 'Otro cuidador',
-                    eventId: rpcRes.event_id,
-                    expectedVersion: rpcRes.current_version,
-                  },
-                  {
-                    id: 'conflict-local',
-                    label: `Tu hora (${rpcRes.proposed_ended_at ? formatLocalHHMM(rpcRes.proposed_ended_at, targetChild?.timezone ?? 'Europe/Madrid') : 'propuesta'})`,
-                    endedAt: rpcRes.proposed_ended_at ?? cmd.atIso ?? nowIso,
-                    author: user?.email ?? 'Tú',
-                    eventId: rpcRes.event_id,
-                    expectedVersion: rpcRes.current_version,
-                  },
-                ];
-                setStoreSnapshot((prev) => ({
-                  ...prev,
-                  conflictsByChild: { ...prev.conflictsByChild, [cmd.childId]: options },
-                  syncNotice: 'Dos horas de fin guardadas. Elige cuál conservar.',
-                }));
-                result = { status: 'error', error: 'Conflicto de versión detectado.' };
-                return;
-              }
-              if (rpcRes.status === 'INVALID_INTERVAL' || rpcRes.status === 'COMMAND_MISMATCH') {
-                const msg = rpcRes.error ?? 'No se pudo guardar el cambio.';
-                setStoreSnapshot((prev) => ({ ...prev, syncNotice: msg }));
-                result = { status: 'error', error: msg };
-                return;
-              }
-              await syncRemoteCanonical();
-              const updatedForecast = getRuntimeClientSnapshot().baseCanonical.forecastsByChild[cmd.childId];
-              const updatedRev = rpcRes.child_revision ?? targetChild?.revision ?? 1;
-              if (updatedForecast && updatedForecast.anchorEventId && isUuid(updatedForecast.anchorEventId)) {
-                void publishForecastRpc(client, {
-                  childId: cmd.childId,
-                  revision: updatedRev,
-                  forecast: updatedForecast,
-                }).catch(() => undefined);
-              }
-              result = { status: 'saved', addedCount: 0 };
-              return;
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : 'No se pudo sincronizar el cambio.';
-              setStoreSnapshot((prev) => ({ ...prev, syncNotice: msg }));
-              result = { status: 'error', error: msg };
-              return;
-            }
-          }
         }
 
         const latestCanonical = await readCanonicalFromIdb();
@@ -750,33 +744,40 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
         if (res.notice) announce(res.notice);
         result = { status: 'saved', addedCount: res.importedCount ?? 0 };
       });
-      return ok ? result : { status: 'error', error: getRuntimeClientSnapshot().syncNotice ?? 'No se pudo guardar.' };
+      const final = ok ? result as DispatchResult : { status: 'error', error: getRuntimeClientSnapshot().syncNotice ?? 'No se pudo guardar.' } as DispatchResult;
+      if (getRuntimeClientSnapshot().scope === scope) {
+        const message = final.status === 'saved' ? 'Cambio guardado.' : final.status === 'queued' ? 'Cambio guardado en este dispositivo; pendiente de sincronizar.' : final.error;
+        announce(message);
+        if (final.status !== 'saved') setStoreSnapshot(prev => ({ ...prev, syncNotice: message }));
+      }
+      return final;
     },
     [
       announce,
       isCloudMode,
       activeHousehold,
       remoteChildren,
-      user,
-      nowIso,
       refreshHouseholdData,
-      syncRemoteCanonical,
+      scope, cloudReady, refreshCloud, flushCloud, showCloud,
     ]
   );
 
   const setCaregiverId = useCallback(
     (id: CaregiverId) => {
+      if (scope !== "demo") return;
       persistTabCaregiver(id);
       enqueueStoreOp(async () => {
         await hydrateFromIdbForCaregiver(id);
       });
       announce(`Sesión activa en esta pestaña: ${CAREGIVERS[id].name}.`);
     },
-    [announce]
+    [announce, scope]
   );
 
   const setIsOffline = useCallback(
     (offline: boolean) => {
+      if (isCloudMode) { if (!offline) void enqueueStoreOp(async () => { await flushCloud(await refreshCloud()); }); return; }
+      if (scope !== "demo") return;
       enqueueStoreOp(async () => {
         const current = getRuntimeClientSnapshot();
         if (offline) {
@@ -830,7 +831,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
         }
       });
     },
-    [announce]
+    [announce, isCloudMode, scope, flushCloud, refreshCloud]
   );
 
   const retrySyncNow = useCallback(() => {
@@ -845,6 +846,15 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
       };
       const ok = await enqueueStoreOp(async () => {
         const current = getRuntimeClientSnapshot();
+        if (isCloudMode) {
+          const record = await readCloud(scope);
+          if (!record) return;
+          const discarded = discardInvalidOutboxCommand(record.queue, record.issues, commandId);
+          if (!discarded) return;
+          const next = { ...record, queue: discarded.outbox, issues: discarded.issues };
+          await writeCloud(next); showCloud(next); result = { ok: true }; return;
+        }
+        if (scope !== 'demo') return;
         const persisted = await readDeviceRecordFromIdb(current.caregiverId, current.baseCanonical);
         const discarded = discardInvalidOutboxCommand(
           persisted.outbox,
@@ -873,7 +883,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
       });
       return ok ? result : { ok: false, error: getRuntimeClientSnapshot().syncNotice ?? 'No se pudo guardar.' };
     },
-    [announce]
+    [announce, isCloudMode, scope, showCloud]
   );
 
   const dismissSyncNotice = useCallback(() => {
@@ -885,6 +895,8 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
       const current = getRuntimeClientSnapshot();
       const target = projectedView.children.find((c) => c.id === childId);
       if (!target) return;
+      if (isCloudMode) { void enqueueStoreOp(async () => { const record = await readCloud(scope); if (record && getRuntimeClientSnapshot().scope === scope) { const next = { ...record, activeChildId: childId }; await writeCloud(next); showCloud(next); } }); return; }
+      if (scope !== 'demo') return;
       enqueueStoreOp(async () => {
         const nextSnap = setStoreSnapshot((prev) => ({
           ...prev,
@@ -894,11 +906,11 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
       });
       announce(`Perfil cambiado a ${target.alias} (${CAREGIVERS[current.caregiverId].name}).`);
     },
-    [projectedView.children, announce]
+    [projectedView.children, announce, isCloudMode, scope, showCloud]
   );
 
   const updateChildProfile = useCallback(
-    (patch: { id: string; alias: string; birthDate: string | null }) => {
+    async (patch: { id: string; alias: string; birthDate: string | null }) => {
       const trimmed = patch.alias.trim();
       if (!trimmed) {
         return { ok: false, error: 'Escribe un nombre o apodo para el niño.' };
@@ -907,12 +919,12 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(patch.birthDate)) {
           return { ok: false, error: 'Usa el formato AAAA-MM-DD para la fecha de nacimiento.' };
         }
-        if (patch.birthDate > FICTIONAL_DATE) {
+        if (patch.birthDate > activeLocalDate) {
           return { ok: false, error: 'La fecha de nacimiento no puede ser futura.' };
         }
       }
       const current = getRuntimeClientSnapshot();
-      dispatchSyncCommand(
+      const result = await dispatchSyncCommand(
         buildSyncCommand({
           actorId: current.caregiverId,
           childId: patch.id,
@@ -921,10 +933,9 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
           childPatch: { alias: trimmed, birthDate: patch.birthDate },
         })
       );
-      announce(`Perfil actualizado: ${trimmed}.`);
-      return { ok: true };
+      return result.status === "error" ? { ok: false, error: result.error } : { ok: true };
     },
-    [dispatchSyncCommand, nowIso, announce]
+    [dispatchSyncCommand, nowIso, activeLocalDate]
   );
 
   const setTheme = useCallback((theme: ThemePreference) => {
@@ -938,6 +949,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
 
   const setClockMode = useCallback(
     (nextMode: 'simulated' | 'live') => {
+      if (getRuntimeClientSnapshot().scope !== "demo") return;
       if (nextMode === 'live') setLiveTickMs(Date.now());
       enqueueStoreOp(async () => {
         const current = getRuntimeClientSnapshot();
@@ -966,6 +978,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
 
   const setSimulatedTime = useCallback(
     (hhmm: string) => {
+      if (getRuntimeClientSnapshot().scope !== "demo") return;
       if (!/^\d{2}:\d{2}$/.test(hhmm)) return;
       enqueueStoreOp(async () => {
         const current = getRuntimeClientSnapshot();
@@ -1004,6 +1017,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
 
   const setSimulatedDate = useCallback(
     (localDate: string) => {
+      if (getRuntimeClientSnapshot().scope !== "demo") return;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)) return;
       enqueueStoreOp(async () => {
         const current = getRuntimeClientSnapshot();
@@ -1053,6 +1067,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
 
   const stepSimulatedMinutes = useCallback(
     (delta: number) => {
+      if (getRuntimeClientSnapshot().scope !== "demo") return;
       enqueueStoreOp(async () => {
         const current = getRuntimeClientSnapshot();
         if (current.isOffline) {
@@ -1100,7 +1115,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       const current = getRuntimeClientSnapshot();
-      dispatchSyncCommand(
+      void dispatchSyncCommand(
         buildSyncCommand({
           actorId: current.caregiverId,
           childId: activeChild.id,
@@ -1111,7 +1126,6 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
           createdAtIso: nowIso,
         })
       );
-      announce(`Despertar registrado a las ${formatLocalHHMM(at, activeChild.timezone)}.`);
     },
     [nowIso, activeLocalDate, activeEvents, activeChild, dispatchSyncCommand, announce]
   );
@@ -1121,7 +1135,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
       const at = atIso ?? nowIso;
       const targetDay = isoWallDate(at) || activeLocalDate;
       const current = getRuntimeClientSnapshot();
-      dispatchSyncCommand(
+      void dispatchSyncCommand(
         buildSyncCommand({
           actorId: current.caregiverId,
           childId: activeChild.id,
@@ -1132,9 +1146,8 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
           createdAtIso: nowIso,
         })
       );
-      announce(`Siesta iniciada a las ${formatLocalHHMM(at, activeChild.timezone)}.`);
     },
-    [nowIso, activeLocalDate, activeChild, dispatchSyncCommand, announce]
+    [nowIso, activeLocalDate, activeChild, dispatchSyncCommand]
   );
 
   const handlePauseNap = useCallback(
@@ -1143,7 +1156,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
       const open = getActiveNap(activeEvents);
       if (!open) return;
       const current = getRuntimeClientSnapshot();
-      dispatchSyncCommand(
+      void dispatchSyncCommand(
         buildSyncCommand({
           actorId: current.caregiverId,
           childId: activeChild.id,
@@ -1154,9 +1167,8 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
           createdAtIso: nowIso,
         })
       );
-      announce(`Siesta en pausa desde las ${formatLocalHHMM(at, activeChild.timezone)}.`);
     },
-    [nowIso, activeEvents, activeChild.id, activeChild.timezone, dispatchSyncCommand, announce]
+    [nowIso, activeEvents, activeChild.id, dispatchSyncCommand]
   );
 
   const handleResumeNap = useCallback(
@@ -1165,7 +1177,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
       const open = getActiveNap(activeEvents);
       if (!open) return;
       const current = getRuntimeClientSnapshot();
-      dispatchSyncCommand(
+      void dispatchSyncCommand(
         buildSyncCommand({
           actorId: current.caregiverId,
           childId: activeChild.id,
@@ -1176,9 +1188,8 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
           createdAtIso: nowIso,
         })
       );
-      announce(`Siesta reanudada a las ${formatLocalHHMM(at, activeChild.timezone)}.`);
     },
-    [nowIso, activeEvents, activeChild.id, activeChild.timezone, dispatchSyncCommand, announce]
+    [nowIso, activeEvents, activeChild.id, dispatchSyncCommand]
   );
 
   const handleFinishNap = useCallback(
@@ -1205,7 +1216,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       const current = getRuntimeClientSnapshot();
-      dispatchSyncCommand(
+      void dispatchSyncCommand(
         buildSyncCommand({
           actorId: current.caregiverId,
           childId: activeChild.id,
@@ -1216,10 +1227,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
           createdAtIso: nowIso,
         })
       );
-      const mins = Math.round((check.netSeconds ?? 0) / 60);
-      announce(
-        `Siesta terminada a las ${formatLocalHHMM(at, activeChild.timezone)}. Duración neta: ${formatMinutesEs(mins)}.`
-      );
+
     },
     [nowIso, activeEvents, activeChild, dispatchSyncCommand, announce]
   );
@@ -1229,7 +1237,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
       const at = atIso ?? nowIso;
       const targetDay = isoWallDate(at) || activeLocalDate;
       const current = getRuntimeClientSnapshot();
-      dispatchSyncCommand(
+      void dispatchSyncCommand(
         buildSyncCommand({
           actorId: current.caregiverId,
           childId: activeChild.id,
@@ -1241,11 +1249,9 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
           createdAtIso: nowIso,
         })
       );
-      announce(
-        `${kind === 'BED_TIME' ? 'Inicio nocturno' : 'Despertar nocturno'} registrado a las ${formatLocalHHMM(at, activeChild.timezone)}.`
-      );
+
     },
-    [nowIso, activeLocalDate, activeChild, dispatchSyncCommand, announce]
+    [nowIso, activeLocalDate, activeChild, dispatchSyncCommand]
   );
 
   const handleSaveEvent = useCallback(
@@ -1307,7 +1313,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
       const chosen = options?.find((o) => o.id === optionId);
       if (!chosen) return;
 
-      dispatchSyncCommand(
+      void dispatchSyncCommand(
         buildSyncCommand({
           actorId: current.caregiverId,
           childId: activeChild.id,
@@ -1318,11 +1324,9 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
           createdAtIso: nowIso,
         })
       );
-      announce(
-        `Conflicto resuelto con la hora ${formatLocalHHMM(chosen.endedAt, activeChild.timezone)}.`
-      );
+
     },
-    [activeChild.id, activeChild.timezone, nowIso, dispatchSyncCommand, announce]
+    [activeChild.id, nowIso, dispatchSyncCommand]
   );
 
   const handleCommitImport = useCallback(
@@ -1354,6 +1358,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
 
   const applyPreset = useCallback(
     (preset: DemoPresetId) => {
+      if (getRuntimeClientSnapshot().scope !== "demo") return;
       enqueueStoreOp(async () => {
         const current = getRuntimeClientSnapshot();
         const child =
@@ -1554,6 +1559,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
   const childRevision = snap.baseCanonical.revisionByChild[activeChild.id] ?? 0;
 
   const value: SiesticaContextValue = {
+    cloudReady,
     state,
     caregiver,
     isOffline: snap.isOffline,

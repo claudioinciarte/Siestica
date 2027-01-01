@@ -23,11 +23,9 @@ function ChildProfileForm({
   onSave,
 }: {
   child: ChildProfile;
-  onSave: (patch: { id: string; alias: string; birthDate: string | null }) => {
-    ok: boolean;
-    error?: string;
-  };
+  onSave: (patch: { id: string; alias: string; birthDate: string | null }) => Promise<{ ok: boolean; error?: string }>;
 }) {
+  const { activeLocalDate } = useSiestica();
   const aliasId = useId();
   const birthId = useId();
   const errorId = useId();
@@ -37,9 +35,9 @@ function ChildProfileForm({
   const [error, setError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = onSave({
+    const res = await onSave({
       id: child.id,
       alias,
       birthDate: birthDate.trim() ? birthDate.trim() : null,
@@ -83,7 +81,7 @@ function ChildProfileForm({
           className="field-input"
           value={birthDate}
           onChange={(e) => setBirthDate(e.target.value)}
-          max="2027-01-15"
+          max={activeLocalDate}
         />
       </div>
 
@@ -108,16 +106,18 @@ function ChildProfileForm({
 function RemindersCard({
   child,
   hasCloudSession,
+  accountKey,
 }: {
   child: ChildProfile;
   hasCloudSession: boolean;
+  accountKey: string;
 }) {
   const leadId = useId();
   const lateId = useId();
   const showNameId = useId();
 
   const [settings, setSettings] = useState<ReminderSettingsLocal>(() =>
-    readLocalReminderSettings(child.id)
+    readLocalReminderSettings(`${accountKey}:${child.id}`)
   );
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -127,7 +127,7 @@ function RemindersCard({
 
   const persist = async (next: ReminderSettingsLocal) => {
     setSettings(next);
-    saveLocalReminderSettings(child.id, next);
+    saveLocalReminderSettings(`${accountKey}:${child.id}`, next);
     if (hasCloudSession && isUuid(child.id) && next.deviceId) {
       const client = getSupabaseClient();
       if (client) {
@@ -391,7 +391,8 @@ export function PerfilScreen() {
       </section>
 
       <RemindersCard
-        key={`rem-${activeChild.id}`}
+        key={`rem-${user?.id ?? "demo"}-${activeChild.id}`}
+        accountKey={user?.id ?? "demo"}
         child={activeChild}
         hasCloudSession={Boolean(user)}
       />

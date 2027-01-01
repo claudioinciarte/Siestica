@@ -1,6 +1,6 @@
-# Siestica · Prototipo local
+# Siestica · PWA
 
-PWA Next.js, React y TypeScript. La identidad Cuna lunar utiliza Nunito Sans local bajo licencia OFL. Incluye datos ficticios, importación local, predicción en dispositivo y sincronización local de cuidadores mediante IndexedDB y BroadcastChannel. No hay cuentas reales, Supabase ni despliegue.
+PWA Next.js, React y TypeScript. La identidad Cuna lunar utiliza Nunito Sans local bajo licencia OFL. Incluye datos ficticios, importación local, predicción en dispositivo y sincronización local de cuidadores mediante IndexedDB y BroadcastChannel. También dispone de acceso privado, hogares, RPC y Realtime con Supabase cuando se configura el cliente; el modo demo funciona sin sesión. Despliegue de producción documentado en https://siestica.vercel.app. El piloto multidispositivo y la entrega Web Push con la aplicación cerrada siguen pendientes de aceptación.
 
 ## Arranque
 
@@ -10,7 +10,7 @@ Desde esta carpeta:
 npm.cmd run dev
 ```
 
-Abrir `http://localhost:3000/hoy`. También están las rutas `/historial`, `/perfil` e `/importar`.
+Abrir `http://localhost:3000/hoy`. También están las rutas `/historial`, `/perfil`, `/importar`, `/acceso`, `/recuperar` y `/hogar`.
 
 ## Comprobaciones
 
