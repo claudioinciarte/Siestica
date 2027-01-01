@@ -153,18 +153,117 @@ select {
   gap: var(--space-2);
 }
 
-.child-select {
+.child-menu-wrap {
+  position: relative;
+}
+
+.child-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   block-size: 48px;
-  min-inline-size: 88px;
-  padding: 0 14px;
+  min-inline-size: 96px;
+  padding: 0 14px 0 16px;
   border-radius: var(--radius-pill);
   border: 1.5px solid var(--borde);
   background: var(--superficie);
   color: var(--tinta);
   font-weight: 700;
   font-size: 0.9375rem;
-  line-height: 44px;
+  line-height: 1;
   cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.child-select-trigger:hover,
+.child-select-trigger[aria-expanded='true'] {
+  border-color: var(--acento);
+  background: var(--superficie-elevada, var(--superficie));
+}
+
+.child-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-inline-size: 130px;
+}
+
+.child-select-chevron {
+  flex-shrink: 0;
+  color: var(--tinta-suave);
+  transition: transform 160ms ease;
+}
+
+.child-select-chevron[data-open='true'] {
+  transform: rotate(180deg);
+  color: var(--acento);
+}
+
+.child-menu-popover {
+  position: absolute;
+  inset-block-start: calc(100% + 8px);
+  inset-inline-end: 0;
+  min-inline-size: 184px;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--borde);
+  background: var(--superficie);
+  box-shadow: 0 14px 32px rgba(10, 5, 28, 0.34);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.child-menu-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  inline-size: 100%;
+  min-block-size: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--tinta);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  text-align: start;
+  cursor: pointer;
+}
+
+.child-menu-option:hover {
+  background: var(--acento-suave);
+}
+
+.child-menu-option[data-selected='true'] {
+  background: var(--acento-suave);
+  color: var(--acento);
+}
+
+.child-menu-divider {
+  block-size: 1px;
+  background: var(--borde);
+  margin: 4px 6px;
+}
+
+.child-menu-link {
+  display: flex;
+  align-items: center;
+  min-block-size: 40px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  color: var(--tinta-suave);
+  font-size: 0.875rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.child-menu-link:hover {
+  background: var(--acento-suave);
+  color: var(--tinta);
 }
 
 .sync-badge {

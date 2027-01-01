@@ -2,6 +2,7 @@
 
 import { AppShell, useActionSheet } from './AppShell';
 import { CunaLunarMark } from './CunaLunarMark';
+import { ChildSelector } from './ChildSelector';
 import { Clock24h } from './Clock24h';
 import { SyncSessionBar, formatEventAttribution } from './SyncSessionBar';
 import { useSiestica } from '@/data/SiesticaContext';
@@ -59,21 +60,12 @@ function HoyContent() {
       <header className="top-header">
         <CunaLunarMark variant="lockup" size={32} />
         <div className="header-controls">
-          <label htmlFor="selector-nino" className="visually-hidden">
-            Seleccionar niño
-          </label>
-          <select
-            id="selector-nino"
-            className="child-select"
-            value={activeChild.id}
-            onChange={(e) => setActiveChildId(e.target.value)}
-          >
-            {state.children.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.alias}
-              </option>
-            ))}
-          </select>
+          <ChildSelector
+            childrenList={state.children}
+            activeChild={activeChild}
+            onSelect={setActiveChildId}
+            showManageLink
+          />
           <span className="sync-badge" data-status={state.syncStatus}>
             <span className="sync-dot" aria-hidden="true" />
             {state.syncStatus === 'pending' && pendingCount > 0

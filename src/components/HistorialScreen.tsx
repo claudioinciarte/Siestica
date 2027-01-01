@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { AppShell } from './AppShell';
+import { ChildSelector } from './ChildSelector';
 import { CunaLunarMark } from './CunaLunarMark';
 import { ManualEventDialog } from './ManualEventDialog';
 import { ConfirmDeleteDialog } from './ConfirmDeleteDialog';
@@ -55,26 +56,13 @@ export function HistorialScreen() {
       <header className="top-header">
         <CunaLunarMark variant="lockup" size={28} />
         <div className="header-controls">
-          <label htmlFor="historial-nino" className="visually-hidden">
-            Seleccionar niño
-          </label>
-          <select
-            id="historial-nino"
-            className="child-select"
-            value={activeChild.id}
-            onChange={(e) => setActiveChildId(e.target.value)}
-          >
-            {state.children.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.alias}
-              </option>
-            ))}
-          </select>
-          <Link
-            href="/importar"
-            className="btn-chip"
-            style={{ display: 'inline-flex', alignItems: 'center' }}
-          >
+          <ChildSelector
+            childrenList={state.children}
+            activeChild={activeChild}
+            onSelect={setActiveChildId}
+            showManageLink
+          />
+          <Link href="/importar" className="btn-chip">
             Importar CSV
           </Link>
         </div>
