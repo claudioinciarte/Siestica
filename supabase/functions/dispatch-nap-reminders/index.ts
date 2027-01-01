@@ -46,7 +46,7 @@ Deno.serve(async (req: Request) => {
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   const vapidPublicKey = Deno.env.get("VAPID_PUBLIC_KEY");
   const vapidPrivateKey = Deno.env.get("VAPID_PRIVATE_KEY");
-  const vapidSubject = Deno.env.get("VAPID_SUBJECT") || "mailto:avisos@siestica.local";
+  const vapidSubject = Deno.env.get("VAPID_SUBJECT");
 
   if (!supabaseUrl || !serviceRoleKey) {
     return new Response(JSON.stringify({ error: "SUPABASE_ENV_MISSING" }), {
@@ -55,17 +55,23 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  if (!vapidPublicKey || !vapidPrivateKey) {
+  if (!vapidPublicKey || !vapidPrivateKey || !vapidSubject) {
     return new Response(
       JSON.stringify({
         error: "VAPID_NOT_CONFIGURED",
-        message: "Configura los secretos VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY en Supabase.",
+        message: "Configura VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY y VAPID_SUBJECT en Supabase.",
       }),
       { status: 503, headers: { "Content-Type": "application/json" } }
     );
   }
 
-  webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
+  try {
+    webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
+  } catch {
+    return new Response(JSON.stringify({ error: "VAPID_INVALID" }), {
+      status: 503, headers: { "Content-Type": "application/json" },
+    });
+  }
 
   const admin = createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -86,6 +92,7 @@ Deno.serve(async (req: Request) => {
   let sent = 0;
   let failed = 0;
   let disabledDevices = 0;
+  let completionErrors = 0;
 
   for (const row of rows) {
     const copy = STAGE_COPY[row.stage] ?? STAGE_COPY.due;
@@ -99,6 +106,8 @@ Deno.serve(async (req: Request) => {
       url: "/hoy",
     });
 
+    let deliveryStatus: "sent" | "failed" = "sent";
+    let gone = false;
     try {
       await webpush.sendNotification(
         {
@@ -111,25 +120,28 @@ Deno.serve(async (req: Request) => {
         payload,
         { TTL: 300 }
       );
-      await admin.rpc("worker_complete_delivery", {
-        p_delivery_id: row.delivery_id,
-        p_status: "sent",
-        p_disable_device: false,
-      });
-      sent += 1;
     } catch (err) {
+      deliveryStatus = "failed";
       const statusCode =
         typeof err === "object" && err !== null && "statusCode" in err
           ? Number((err as { statusCode?: number }).statusCode)
           : 0;
-      const gone = statusCode === 404 || statusCode === 410;
-      await admin.rpc("worker_complete_delivery", {
+      gone = statusCode === 404 || statusCode === 410;
+    }
+    try {
+      const { error: completionError } = await admin.rpc("worker_complete_delivery", {
         p_delivery_id: row.delivery_id,
-        p_status: "failed",
+        p_status: deliveryStatus,
         p_disable_device: gone,
       });
-      failed += 1;
-      if (gone) disabledDevices += 1;
+      if (completionError) completionErrors += 1;
+      else if (deliveryStatus === "sent") sent += 1;
+      else {
+        failed += 1;
+        if (gone) disabledDevices += 1;
+      }
+    } catch {
+      completionErrors += 1;
     }
   }
 
@@ -139,9 +151,10 @@ Deno.serve(async (req: Request) => {
       sent,
       failed,
       disabledDevices,
+      completionErrors,
     }),
     {
-      status: 200,
+      status: completionErrors ? 503 : 200,
       headers: { "Content-Type": "application/json" },
     }
   );
