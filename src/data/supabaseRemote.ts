@@ -336,12 +336,24 @@ export async function applySyncCommandRpc(
     case 'delete_event':
       action = 'delete';
       break;
+    case 'upsert_event':
+      action = 'upsert';
+      kind = cmd.eventDraft?.kind ?? null;
+      break;
     default:
       return {
         status: 'INVALID_INTERVAL',
-        error: `Acción no soportada por apply_event: ${cmd.action}`,
+        error: `Acción no soportada: ${cmd.action}`,
       };
   }
+
+  const pausesPayload =
+    cmd.action === 'upsert_event' && cmd.eventDraft?.pauses
+      ? cmd.eventDraft.pauses.map((p) => ({
+          started_at: p.startedAt,
+          ended_at: p.endedAt,
+        }))
+      : null;
 
   const { data, error } = await client.rpc('apply_event', {
     p_command_id: toStableUuid(cmd.commandId),
@@ -353,10 +365,13 @@ export async function applySyncCommandRpc(
     p_timezone: timezone,
     p_offset_minutes: 60,
     p_kind: kind,
-    p_event_id: isUuid(cmd.eventId) ? cmd.eventId : null,
+    p_event_id: isUuid(cmd.eventId ?? cmd.eventDraft?.id)
+      ? (cmd.eventId ?? cmd.eventDraft?.id)!
+      : null,
     p_expected_version: cmd.expectedVersion ?? null,
     p_ended_at: endedAt,
     p_note: cmd.eventDraft?.note ?? null,
+    p_pauses: pausesPayload,
   });
 
   if (error) {

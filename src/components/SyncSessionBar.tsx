@@ -6,16 +6,25 @@ import { CaregiverId } from '@/domain/types';
 import { formatLocalHHMM } from '@/domain/time';
 import { OutboxReviewDialog } from './OutboxReviewDialog';
 
+const RAW_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function readableAuthor(value?: string): string | null {
+  if (!value || RAW_UUID_RE.test(value.trim())) return null;
+  return value;
+}
+
 export function formatEventAttribution(evt: {
   createdBy?: string;
   updatedBy?: string;
   pendingSync?: boolean;
 }): string {
   const parts: string[] = [];
-  if (evt.createdBy && evt.updatedBy && evt.createdBy !== evt.updatedBy) {
-    parts.push(`${evt.createdBy} → ${evt.updatedBy}`);
-  } else if (evt.updatedBy || evt.createdBy) {
-    parts.push((evt.updatedBy ?? evt.createdBy)!);
+  const created = readableAuthor(evt.createdBy);
+  const updated = readableAuthor(evt.updatedBy);
+  if (created && updated && created !== updated) {
+    parts.push(`${created} → ${updated}`);
+  } else if (updated || created) {
+    parts.push((updated ?? created)!);
   }
   if (evt.pendingSync) {
     parts.push('Pendiente de enviar');
