@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { useSiestica } from '@/data/SiesticaContext';
+import { useSupabaseAuth } from '@/data/SupabaseAuthContext';
 import { CaregiverId } from '@/domain/types';
 import { formatLocalHHMM } from '@/domain/time';
 import { OutboxReviewDialog } from './OutboxReviewDialog';
@@ -48,6 +49,7 @@ export function SyncSessionBar({ showClock = true }: { showClock?: boolean }) {
     setIsOffline,
     dismissSyncNotice,
   } = useSiestica();
+  const { user } = useSupabaseAuth();
 
   const [reviewOpen, setReviewOpen] = useState(false);
   const invalidCommands = outboxCommands.filter((cmd) => Boolean(outboxIssues[cmd.commandId]));
@@ -58,6 +60,7 @@ export function SyncSessionBar({ showClock = true }: { showClock?: boolean }) {
 
   return (
     <div className="sync-session-wrap">
+      {!user && (
       <div className="sync-session-bar">
         <div className="sync-session-left">
           <label htmlFor="selector-cuidador" className="visually-hidden">
@@ -109,6 +112,7 @@ export function SyncSessionBar({ showClock = true }: { showClock?: boolean }) {
           </a>
         </div>
       </div>
+      )}
 
       {syncNotice && projection.state !== 'conflict' && invalidCommands.length === 0 && (
         <div className="notice-card sync-notice-row" role="status">

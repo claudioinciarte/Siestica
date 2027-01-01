@@ -556,7 +556,9 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
       const d = new Date(liveTickMs);
       const localDate = formatLocalDate(d.toISOString(), activeChild.timezone) || FICTIONAL_DATE;
       const hhmm = formatLocalHHMM(d.toISOString(), activeChild.timezone);
-      return buildIsoForLocalDayTime(localDate, hhmm, activeChild.timezone);
+      const base = buildIsoForLocalDayTime(localDate, hhmm, activeChild.timezone);
+      const sec = String(d.getSeconds()).padStart(2, '0');
+      return base.replace(/:00([+-]\d{2}:\d{2}|Z)$/, `:${sec}$1`);
     }
     return effectiveSimNowIso;
   }, [clockMode, effectiveSimNowIso, liveTickMs, activeChild.timezone]);
@@ -1092,7 +1094,9 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
         existingEvents: dayEvents,
       });
       if (!check.valid) {
-        announce(check.errors[0]);
+        const errMsg = check.errors[0] ?? 'No se pudo terminar la siesta todavía.';
+        setStoreSnapshot((prev) => ({ ...prev, syncNotice: errMsg }));
+        announce(errMsg);
         return;
       }
       const current = getRuntimeClientSnapshot();
@@ -1195,7 +1199,9 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
         existingEvents: dayEvents,
       });
       if (!check.valid) {
-        announce(check.errors[0]);
+        const errMsg = check.errors[0] ?? 'No se pudo terminar la siesta todavía.';
+        setStoreSnapshot((prev) => ({ ...prev, syncNotice: errMsg }));
+        announce(errMsg);
         return;
       }
       const current = getRuntimeClientSnapshot();
