@@ -40,7 +40,6 @@ export function HistorialScreen() {
     nowMs,
     nowIso,
     setActiveChildId,
-    setSimulatedDate,
     handleSaveEvent,
     handleDeleteEvent,
   } = useSiestica();
@@ -48,7 +47,8 @@ export function HistorialScreen() {
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const historyDate = selectedDate ?? activeLocalDate;
   const dayEvents = activeEvents.filter(e => e.localDate === historyDate);
-  const changeDate = (date: string) => { setSelectedDate(date); if (state.clockMode === "simulated") setSimulatedDate(date); };
+  // Consultar el pasado no mueve el reloj global, tampoco en el banco de pruebas.
+  const changeDate = (date: string) => setSelectedDate(date);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<SleepEvent | null>(null);
   const [toDelete, setToDelete] = useState<SleepEvent | null>(null);
