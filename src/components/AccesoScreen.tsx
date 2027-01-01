@@ -48,9 +48,8 @@ export function AccesoScreen() {
 
       {!configured && (
         <div className="alert-card" role="alert">
-          <strong>Supabase no configurado en este entorno.</strong> Configura{' '}
-          <code>NEXT_PUBLIC_SUPABASE_URL</code> y{' '}
-          <code>NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code> en <code>web/.env.local</code>.
+          <strong>Inicio de sesión no disponible.</strong> El servicio de cuentas no está activo en
+          este entorno.
         </div>
       )}
 

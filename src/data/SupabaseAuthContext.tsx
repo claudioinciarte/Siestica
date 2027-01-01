@@ -180,7 +180,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
   const signIn = useCallback(
     async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
       const client = getSupabaseClient();
-      if (!client) return { ok: false, error: 'Supabase no está configurado en este entorno.' };
+      if (!client) return { ok: false, error: 'El servicio de cuentas no está disponible en este entorno.' };
       const { error } = await client.auth.signInWithPassword({
         email: email.trim(),
         password,
@@ -207,7 +207,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
   const requestPasswordReset = useCallback(
     async (email: string): Promise<{ ok: boolean; error?: string }> => {
       const client = getSupabaseClient();
-      if (!client) return { ok: false, error: 'Supabase no está configurado en este entorno.' };
+      if (!client) return { ok: false, error: 'El servicio de cuentas no está disponible en este entorno.' };
       const redirectTo =
         typeof window !== 'undefined' ? `${window.location.origin}/recuperar` : undefined;
       const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
@@ -225,7 +225,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
   const updatePassword = useCallback(
     async (newPassword: string): Promise<{ ok: boolean; error?: string }> => {
       const client = getSupabaseClient();
-      if (!client) return { ok: false, error: 'Supabase no está configurado en este entorno.' };
+      if (!client) return { ok: false, error: 'El servicio de cuentas no está disponible en este entorno.' };
       const { error } = await client.auth.updateUser({ password: newPassword });
       if (error) return { ok: false, error: translateSupabaseError(error.message) };
       return { ok: true };
@@ -236,7 +236,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
   const createHousehold = useCallback(
     async (name: string, timezone = 'Europe/Madrid') => {
       const client = getSupabaseClient();
-      if (!client) return { ok: false, error: 'Supabase no configurado.' };
+      if (!client) return { ok: false, error: 'El servicio de cuentas no está disponible en este entorno.' };
       try {
         const created = await createHouseholdRpc(client, name, timezone);
         await loadHouseholdsAndDetails(created.id);
@@ -273,7 +273,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
   const redeemInvite = useCallback(
     async (code: string) => {
       const client = getSupabaseClient();
-      if (!client) return { ok: false, error: 'Supabase no configurado.' };
+      if (!client) return { ok: false, error: 'El servicio de cuentas no está disponible en este entorno.' };
       try {
         const joined = await redeemInviteRpc(client, code);
         await loadHouseholdsAndDetails(joined.householdId);

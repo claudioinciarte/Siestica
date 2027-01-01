@@ -682,7 +682,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
                 return;
               }
               if (rpcRes.status === 'INVALID_INTERVAL' || rpcRes.status === 'COMMAND_MISMATCH') {
-                const msg = rpcRes.error ?? 'El comando no pudo aplicarse en Supabase.';
+                const msg = rpcRes.error ?? 'No se pudo guardar el cambio.';
                 setStoreSnapshot((prev) => ({ ...prev, syncNotice: msg }));
                 result = { status: 'error', error: msg };
                 return;
@@ -700,7 +700,7 @@ export function SiesticaProvider({ children }: { children: React.ReactNode }) {
               result = { status: 'saved', addedCount: 0 };
               return;
             } catch (err) {
-              const msg = err instanceof Error ? err.message : 'Error de sincronización con Supabase.';
+              const msg = err instanceof Error ? err.message : 'No se pudo sincronizar el cambio.';
               setStoreSnapshot((prev) => ({ ...prev, syncNotice: msg }));
               result = { status: 'error', error: msg };
               return;

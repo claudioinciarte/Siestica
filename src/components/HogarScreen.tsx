@@ -58,7 +58,7 @@ export function HogarScreen() {
       return;
     }
     setHouseholdName('');
-    setFeedback('Hogar creado en Supabase.');
+    setFeedback('Hogar creado.');
   };
 
   const handleRedeemInvite = async (e: React.FormEvent) => {
@@ -113,7 +113,7 @@ export function HogarScreen() {
     }
     setChildAlias('');
     setChildBirth('');
-    setFeedback('Perfil infantil guardado en Supabase.');
+    setFeedback('Bebé agregado.');
   };
 
   const handleRevoke = async (targetUserId: string) => {
@@ -154,8 +154,8 @@ export function HogarScreen() {
 
       {!configured ? (
         <div className="alert-card" role="alert">
-          <strong>Supabase no configurado.</strong> Configura <code>web/.env.local</code> para
-          habilitar la sincronización en la nube.
+          <strong>Sincronización no disponible.</strong> El servicio de cuentas no está activo en
+          este entorno.
         </div>
       ) : loading ? (
         <section className="agenda-card">
@@ -175,8 +175,8 @@ export function HogarScreen() {
         <>
           <div className="local-banner">
             <span>
-              Conectado a Supabase ({user.email ?? 'usuario'}) · Realtime:{' '}
-              {realtimeStatus === 'connected' ? 'activo' : 'inactivo'}
+              Sesión activa ({user.email ?? 'usuario'}) ·{' '}
+              {realtimeStatus === 'connected' ? 'Sincronización en vivo' : 'Conectando…'}
             </span>
           </div>
 
@@ -215,9 +215,9 @@ export function HogarScreen() {
                 · Zona horaria: {activeHousehold.timezone}
               </p>
 
-              <h3>Niños en el hogar ({remoteChildren.length})</h3>
+              <h3>Bebés en el hogar ({remoteChildren.length})</h3>
               {remoteChildren.length === 0 ? (
-                <p className="field-hint">Aún no hay perfiles infantiles en este hogar.</p>
+                <p className="field-hint">Aún no hay bebés registrados en este hogar.</p>
               ) : (
                 <ul className="event-list">
                   {remoteChildren.map((c) => (
@@ -236,7 +236,7 @@ export function HogarScreen() {
 
               {activeHousehold.role === 'owner' && (
                 <form onSubmit={handleAddChild} className="actions-stack" noValidate>
-                  <h3>Añadir perfil infantil</h3>
+                  <h3>Agregar bebé</h3>
                   <div className="field-group">
                     <label htmlFor={childAliasId} className="field-label">
                       Nombre o apodo
@@ -263,7 +263,7 @@ export function HogarScreen() {
                     />
                   </div>
                   <button type="submit" className="btn btn-primary" disabled={busy}>
-                    Guardar niño en Supabase
+                    Agregar bebé
                   </button>
                 </form>
               )}

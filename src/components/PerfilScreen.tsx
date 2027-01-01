@@ -170,7 +170,7 @@ function RemindersCard({
           });
           deviceId = reg.deviceId;
         } catch (err) {
-          setError(err instanceof Error ? err.message : 'No se pudo registrar el dispositivo en Supabase.');
+          setError(err instanceof Error ? err.message : 'No se pudieron activar los avisos en este dispositivo.');
         }
       }
     }
@@ -330,19 +330,19 @@ export function PerfilScreen() {
       <div className="local-banner">
         <span>
           {user
-            ? `Sesión Supabase (${user.email ?? 'activa'})${activeHousehold ? ` · ${activeHousehold.name}` : ''} · Realtime ${realtimeStatus === 'connected' ? 'activo' : 'inactivo'}`
+            ? `Sesión activa (${user.email ?? 'cuenta'})${activeHousehold ? ` · ${activeHousehold.name}` : ''} · ${realtimeStatus === 'connected' ? 'Sincronizado' : 'Conectando…'}`
             : configured
-            ? 'Modo local con datos ficticios · Supabase listo para iniciar sesión'
-            : 'Prototipo local con datos ficticios · Sin conexión a Supabase'}
+            ? 'Modo local con datos de ejemplo · Puedes iniciar sesión para sincronizar'
+            : 'Modo local con datos de ejemplo'}
         </span>
       </div>
 
-      <section className="agenda-card actions-stack" aria-label="Cuenta y hogar en Supabase">
-        <h2>Cuenta y sincronización en la nube</h2>
+      <section className="agenda-card actions-stack" aria-label="Cuenta y hogar">
+        <h2>Cuenta y hogar compartido</h2>
         <p className="field-hint">
           {user
-            ? `Conectado como ${user.email ?? 'usuario'}. Gestiona tu hogar, niños e invitaciones de cuidadores.`
-            : 'Inicia sesión con tu cuenta privada de Supabase para crear o unirte a un hogar compartido.'}
+            ? `Conectado como ${user.email ?? 'usuario'}. Gestiona tu hogar, bebés e invitaciones de cuidadores.`
+            : 'Inicia sesión con tu cuenta privada para crear o unirte a un hogar compartido.'}
         </p>
         <div className="chip-grid">
           <Link href={user ? '/hogar' : '/acceso'} className="btn btn-primary">
