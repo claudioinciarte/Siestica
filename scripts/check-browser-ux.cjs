@@ -248,6 +248,7 @@ async function main() {
     db.close();
     return {
       canonicalPresent: Boolean(canonical),
+      simulatedNowIso: canonical?.simulatedNowIso ?? null,
       mateoCsvCount: (canonical?.eventsByChild?.['child-mateo'] ?? []).filter((e) => e.source === 'csv').length,
       lunaWake: (canonical?.eventsByChild?.['child-luna'] ?? []).find((e) => e.id === 'evt-luna-wake-1') ?? null,
       devicePresent: Boolean(device),
@@ -255,6 +256,29 @@ async function main() {
       outboxIssues: device?.outboxIssues ?? null,
     };
   })()`);
+
+  // ---------- Caso 0: Historial no modifica el reloj de Hoy ----------
+  console.log('Caso 0: navegación histórica independiente.');
+  await navigate(`${baseUrl}/hoy?cuidador=a`);
+  await waitForText('Hoy ·');
+  await waitUntil(async () => Boolean((await idbSummary()).simulatedNowIso), 6000, 'reloj de demo persistido');
+  const clockBefore = (await idbSummary()).simulatedNowIso;
+  const agendaBefore = await evaluate(`document.querySelector('[aria-labelledby="titulo-agenda"]')?.innerText`);
+  await navigate(`${baseUrl}/historial?cuidador=a`);
+  await waitForText('Historial ·');
+  const originalHistoryDay = await evaluate(`document.querySelector('#historial-fecha')?.value`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(originalHistoryDay)) throw new Error('Fecha inicial de Historial no disponible.');
+  await evaluate(`document.querySelector('button[aria-label="Día anterior"]')?.click()`);
+  await waitUntil(async () => (await evaluate(`document.querySelector('#historial-fecha')?.value`)) !== originalHistoryDay, 5000, 'fecha histórica anterior');
+  const historicalDay = await evaluate(`document.querySelector('#historial-fecha')?.value`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(historicalDay)) throw new Error('Fecha histórica inválida.');
+  await waitForText(historicalDay);
+  if ((await idbSummary()).simulatedNowIso !== clockBefore) throw new Error('Historial movió el reloj global de demo.');
+  await navigate(`${baseUrl}/hoy?cuidador=a`);
+  await waitForText('Hoy ·');
+  if ((await idbSummary()).simulatedNowIso !== clockBefore) throw new Error('El reloj de Hoy cambió tras consultar Historial.');
+  await waitUntil(async () => (await evaluate(`document.querySelector('[aria-labelledby="titulo-agenda"]')?.innerText`)) === agendaBefore, 5000, 'agenda de Hoy sin cambios');
+  console.log('  PASS fecha de Historial independiente del reloj de Hoy.');
 
   // ---------- Caso 1: fallo durable al confirmar importación y reintento ----------
   console.log('Caso 1: importación con fallo de persistencia…');

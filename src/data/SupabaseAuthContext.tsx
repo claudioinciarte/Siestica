@@ -7,6 +7,7 @@ import React, {
   useEffect,
   useMemo,
   useState,
+  useRef,
 } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import type { ChildProfile } from '@/domain/types';
@@ -26,7 +27,8 @@ import {
   subscribeHouseholdRealtime,
   unregisterDeviceRpc,
 } from './supabaseRemote';
-import { unsubscribeBrowserWebPush } from './webPush';
+import { unsubscribeBrowserWebPush, ensureServiceWorkerRegistration, clearAccountReminderSettings } from './webPush';
+import { clearCloudUser, listCloudUser } from './cloudStore';
 
 interface SupabaseAuthContextValue {
   configured: boolean;
@@ -82,7 +84,7 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
   const [loading, setLoading] = useState<boolean>(configured);
   const [session, setSession] = useState<Session | null>(null);
   const [households, setHouseholds] = useState<RemoteHousehold[]>([]);
-  const [activeHouseholdId, setActiveHouseholdId] = useState<string | null>(null);
+  const [activeHouseholdId, setSelectedHouseholdId] = useState<string | null>(null);
   const [remoteChildren, setRemoteChildren] = useState<
     Array<ChildProfile & { version: number; revision: number }>
   >([]);
@@ -90,66 +92,79 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
   const [realtimeStatus, setRealtimeStatus] = useState<'idle' | 'connected'>('idle');
   const [realtimeTick, setRealtimeTick] = useState<number>(0);
 
+  const accountRef = useRef<string | null>(null);
+  const requestRef = useRef(0);
+  const selectedRef = useRef<string | null>(null);
+  const [detailsAccount, setDetailsAccount] = useState<string | null>(null);
   const activeHousehold = useMemo(
-    () => households.find((h) => h.id === activeHouseholdId) ?? households[0] ?? null,
-    [households, activeHouseholdId]
+    () => detailsAccount === session?.user.id ? households.find((h) => h.id === activeHouseholdId) ?? null : null,
+    [households, activeHouseholdId, detailsAccount, session?.user.id]
   );
 
   const loadHouseholdsAndDetails = useCallback(async (preferredHouseholdId?: string | null) => {
     const client = getSupabaseClient();
     if (!client) return;
+    const account = accountRef.current;
+    if (!account) return;
+    const request = ++requestRef.current;
     try {
       const list = await fetchUserHouseholds(client);
+      if (accountRef.current !== account || request !== requestRef.current) return;
+      const chosen = list.find(h => h.id === (preferredHouseholdId ?? selectedRef.current)) ?? list[0] ?? null;
+      const [kids, mems] = chosen ? await Promise.all([
+        fetchHouseholdChildren(client, chosen.id), fetchHouseholdMembers(client, chosen.id),
+      ]) : [[], []];
+      if (accountRef.current !== account || request !== requestRef.current) return;
+      await clearCloudUser(account, new Set(list.map(h => h.id)));
+      if (accountRef.current !== account || request !== requestRef.current) return;
+      selectedRef.current = chosen?.id ?? null;
       setHouseholds(list);
-      const chosen =
-        list.find((h) => h.id === preferredHouseholdId) ?? list[0] ?? null;
-      setActiveHouseholdId(chosen?.id ?? null);
-      if (chosen) {
-        const [kids, mems] = await Promise.all([
-          fetchHouseholdChildren(client, chosen.id),
-          fetchHouseholdMembers(client, chosen.id),
-        ]);
-        setRemoteChildren(kids);
-        setMembers(mems);
-      } else {
-        setRemoteChildren([]);
-        setMembers([]);
-      }
+      setSelectedHouseholdId(chosen?.id ?? null);
+      setRemoteChildren(kids);
+      setMembers(mems);
+      setDetailsAccount(account);
     } catch {
-      // Mantener el estado previo si hay corte puntual de red
+      // Reapertura offline: solo recuperar hogares de la misma sesión local previamente autorizada.
+      if (!navigator.onLine && accountRef.current === account && request === requestRef.current) {
+        const cached = await listCloudUser(account).catch(() => []);
+        if (accountRef.current !== account || request !== requestRef.current || !cached.length) return;
+        const chosen = cached.find(r => r.household?.id === selectedRef.current) ?? cached[0];
+        setHouseholds(cached.map(r => r.household!)); setSelectedHouseholdId(chosen.household!.id);
+        setRemoteChildren(chosen.base.children.map(c => ({ ...c, version: 1, revision: chosen.base.revisionByChild[c.id] ?? 1 })));
+        setMembers([]); setDetailsAccount(account);
+      }
     }
   }, []);
 
   useEffect(() => {
+    if (process.env.NODE_ENV === "production") void ensureServiceWorkerRegistration();
     const client = getSupabaseClient();
     if (!client) {
       return;
     }
 
     let mounted = true;
-    void client.auth.getSession().then(async ({ data }) => {
+    const acceptSession = (next: Session | null) => {
       if (!mounted) return;
-      setSession(data.session ?? null);
-      if (data.session) {
-        await loadHouseholdsAndDetails();
-      }
-      if (mounted) setLoading(false);
-    });
-
-    const { data: sub } = client.auth.onAuthStateChange((_event, nextSession) => {
-      if (!mounted) return;
-      setSession(nextSession ?? null);
-      if (nextSession) {
-        void loadHouseholdsAndDetails();
-      } else {
-        setHouseholds([]);
-        setActiveHouseholdId(null);
-        setRemoteChildren([]);
-        setMembers([]);
+      const account = next?.user.id ?? null;
+      const previous = accountRef.current;
+      if (previous !== account) {
+        accountRef.current = account;
+        ++requestRef.current;
+        selectedRef.current = null;
+        setDetailsAccount(null);
+        setHouseholds([]); setSelectedHouseholdId(null); setRemoteChildren([]); setMembers([]);
         setRealtimeStatus('idle');
+        if (previous) { clearAccountReminderSettings(previous); void clearCloudUser(previous).catch(() => undefined); }
       }
-    });
-
+      setSession(next);
+      // No llamar otra API de Auth dentro del callback de onAuthStateChange.
+      window.setTimeout(() => { if (mounted && accountRef.current === account) {
+        void loadHouseholdsAndDetails().finally(() => { if (mounted) setLoading(false); });
+      } }, 0);
+    };
+    void client.auth.getSession().then(({ data }) => acceptSession(data.session ?? null));
+    const { data: sub } = client.auth.onAuthStateChange((_event, nextSession) => acceptSession(nextSession ?? null));
     return () => {
       mounted = false;
       sub.subscription.unsubscribe();
@@ -164,14 +179,24 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
     const unsub = subscribeHouseholdRealtime(client, activeHousehold.id, () => {
       setRealtimeTick((n) => n + 1);
       void loadHouseholdsAndDetails(activeHousehold.id);
-    });
-    const timer = window.setTimeout(() => setRealtimeStatus('connected'), 0);
+    }, connected => setRealtimeStatus(connected ? "connected" : "idle"));
+    const onOnline = () => { void loadHouseholdsAndDetails(activeHousehold.id); };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('focus', onOnline);
+    const timer = window.setInterval(() => { if (navigator.onLine) onOnline(); }, 30000);
     return () => {
-      window.clearTimeout(timer);
+      window.clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('focus', onOnline);
       unsub();
       setRealtimeStatus('idle');
     };
   }, [session, activeHousehold, loadHouseholdsAndDetails]);
+
+  const setActiveHouseholdId = useCallback((id: string) => {
+    if (!households.some(h => h.id === id)) return;
+    void loadHouseholdsAndDetails(id);
+  }, [households, loadHouseholdsAndDetails]);
 
   const refreshHouseholdData = useCallback(async () => {
     await loadHouseholdsAndDetails(activeHousehold?.id ?? null);
@@ -188,10 +213,9 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
       if (error) {
         return { ok: false, error: translateSupabaseError(error.message) };
       }
-      await loadHouseholdsAndDetails();
       return { ok: true };
     },
-    [loadHouseholdsAndDetails]
+    []
   );
 
   const signOut = useCallback(async () => {
@@ -347,10 +371,10 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
       loading,
       session,
       user: session?.user ?? null,
-      households,
+      households: detailsAccount === session?.user.id ? households : [],
       activeHousehold,
-      remoteChildren,
-      members,
+      remoteChildren: detailsAccount === session?.user.id ? remoteChildren : [],
+      members: detailsAccount === session?.user.id ? members : [],
       realtimeStatus,
       realtimeTick,
       setActiveHouseholdId,
@@ -369,6 +393,8 @@ export function SupabaseAuthProvider({ children }: { children: React.ReactNode }
       configured,
       loading,
       session,
+      detailsAccount,
+      setActiveHouseholdId,
       households,
       activeHousehold,
       remoteChildren,

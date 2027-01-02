@@ -56,9 +56,12 @@ export interface RemoteApplyEventResult {
 export async function fetchUserHouseholds(
   client: SupabaseClient
 ): Promise<RemoteHousehold[]> {
+  const { data: auth, error: authErr } = await client.auth.getSession();
+  if (authErr || !auth.session) throw new Error("AUTH_REQUIRED");
   const { data: memberships, error: memErr } = await client
     .from('memberships')
     .select('household_id, role, revoked_at')
+    .eq('user_id', auth.session.user.id)
     .is('revoked_at', null);
 
   if (memErr) throw new Error(memErr.message);
@@ -228,26 +231,21 @@ export async function fetchChildEvents(
   client: SupabaseClient,
   childId: string
 ): Promise<SleepEvent[]> {
-  const { data: events, error: evErr } = await client
-    .from('events')
-    .select(
-      'id, child_id, kind, started_at, ended_at, local_date, timezone, source, source_key, imported_pause_sec, note, version, created_by, updated_by'
-    )
-    .eq('child_id', childId)
-    .is('deleted_at', null)
-    .order('started_at', { ascending: true });
-
-  if (evErr) throw new Error(evErr.message);
-  if (!events || events.length === 0) return [];
-
-  const { data: pauses, error: pErr } = await client
-    .from('pauses')
-    .select('id, event_id, started_at, ended_at')
-    .eq('child_id', childId)
-    .order('started_at', { ascending: true });
-
-  if (pErr) throw new Error(pErr.message);
-
+  const readAll = async (table: 'events' | 'pauses', fields: string) => {
+    const rows: Record<string, unknown>[] = [];
+    for (let from=0;;from+=500) {
+      let q = client.from(table).select(fields).eq('child_id', childId);
+      if (table === 'events') q = q.is('deleted_at', null);
+      const { data, error } = await q.order('started_at').order('id').range(from, from+499);
+      if (error) throw new Error(error.message);
+      rows.push(...(data ?? []) as unknown as Record<string, unknown>[]);
+      if (!data || data.length<500) break;
+    }
+    return rows;
+  };
+  const events = await readAll('events','id, child_id, kind, started_at, ended_at, local_date, timezone, source, source_key, imported_pause_sec, note, version, created_by, updated_by') as unknown as Array<{id:string;child_id:string;kind:SleepEvent['kind'];started_at:string;ended_at:string|null;local_date:string;timezone:string;source:SleepEvent['source'];source_key:string|null;imported_pause_sec:number;note:string|null;version:number;created_by:string|null;updated_by:string|null}>;
+  if (!events.length) return [];
+  const pauses = await readAll('pauses','id,event_id,started_at,ended_at') as unknown as Array<{id:string;event_id:string;started_at:string;ended_at:string|null}>;
   const pausesByEvent = new Map<string, SleepEvent['pauses']>();
   for (const p of pauses ?? []) {
     const list = pausesByEvent.get(p.event_id) ?? [];
@@ -416,6 +414,8 @@ export async function publishForecastRpc(
     forecast: Forecast;
   }
 ): Promise<{ status: string; forecast_id?: string }> {
+  // Initial age-based estimates must not schedule predictive push reminders.
+  if (params.forecast.initialWindow) return { status: 'SKIPPED_INITIAL_WINDOW' };
   if (!params.forecast.anchorEventId) {
     return { status: 'SKIPPED_NO_ANCHOR' };
   }
@@ -442,7 +442,8 @@ export async function publishForecastRpc(
 export function subscribeHouseholdRealtime(
   client: SupabaseClient,
   householdId: string,
-  onChange: () => void
+  onChange: () => void,
+  onStatus?: (connected: boolean) => void
 ): () => void {
   const channel: RealtimeChannel = client
     .channel(`siestica-household-${householdId}`)
@@ -454,7 +455,7 @@ export function subscribeHouseholdRealtime(
     .on('postgres_changes', { event: '*', schema: 'public', table: 'events' }, () => onChange())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'pauses' }, () => onChange())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'forecasts' }, () => onChange())
-    .subscribe();
+    .subscribe(status => onStatus?.(status === "SUBSCRIBED"));
 
   return () => {
     void client.removeChannel(channel);

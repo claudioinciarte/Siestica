@@ -48,6 +48,7 @@ export function SyncSessionBar({ showClock = true }: { showClock?: boolean }) {
     setCaregiverId,
     setIsOffline,
     dismissSyncNotice,
+    retrySyncNow,
   } = useSiestica();
   const { user } = useSupabaseAuth();
 
@@ -114,6 +115,7 @@ export function SyncSessionBar({ showClock = true }: { showClock?: boolean }) {
       </div>
       )}
 
+      {user && (isOffline || pendingCount > 0) && <div className="notice-card sync-notice-row" role="status"><span>{isOffline ? "Sin conexión" : "Pendiente de sincronizar"} · {pendingCount} cambios</span><button type="button" className="btn-chip" onClick={retrySyncNow} disabled={isOffline}>Reintentar</button></div>}
       {syncNotice && projection.state !== 'conflict' && invalidCommands.length === 0 && (
         <div className="notice-card sync-notice-row" role="status">
           <span>{syncNotice}</span>

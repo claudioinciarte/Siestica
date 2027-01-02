@@ -7,6 +7,11 @@ import {
 } from '@/domain/types';
 import { createInitialCanonicalState, pruneOutboxIssues } from '@/domain/syncEngine';
 
+// La base histórica de demo nunca debe hidratar registros de hogares reales.
+function demoOnly(state: CanonicalHouseholdState): boolean {
+  const known = new Set(createInitialCanonicalState().children.map(c => c.id));
+  return state.children.every(c => known.has(c.id)) && Object.keys(state.eventsByChild).every(id => known.has(id));
+}
 const DB_NAME = 'siestica_h018_sync_v1';
 const DB_VERSION = 1;
 const STORE_CANONICAL = 'canonical';
@@ -78,7 +83,9 @@ export async function readCanonicalFromIdb(): Promise<CanonicalHouseholdState> {
       const req = store.get(CANONICAL_KEY);
       req.onsuccess = () => {
         if (req.result) {
-          resolve(req.result as CanonicalHouseholdState);
+          const stored = req.result as CanonicalHouseholdState;
+          if (!demoOnly(stored)) { reject(new Error("La copia histórica contiene registros no asignables a una cuenta; no se abrirá como demo.")); return; }
+          resolve(stored);
         } else {
           resolve(createInitialCanonicalState());
         }
@@ -135,6 +142,7 @@ export async function readDeviceRecordFromIdb(
       req.onsuccess = () => {
         if (req.result) {
           const rec = req.result as DevicePersistRecord;
+          if (!demoOnly(rec.baseCanonical) || rec.outbox.some(c => !fallbackCanonical.children.some(k => k.id === c.childId))) { reject(new Error("La cola histórica no pertenece al modo demo; se conserva sin abrir.")); return; }
           const merged: DevicePersistRecord = {
             ...createInitialDeviceRecord(caregiverId, fallbackCanonical),
             ...rec,

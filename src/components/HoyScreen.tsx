@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { AppShell, useActionSheet } from './AppShell';
 import { CunaLunarMark } from './CunaLunarMark';
 import { ChildSelector } from './ChildSelector';
@@ -107,6 +108,20 @@ function HoyContent() {
           </div>
         )}
 
+      {projection.forecast?.initialWindow && projection.state === 'awake' && (
+        <div className="notice-card" role="status">
+          <strong>{projection.forecast.eveningPlan ? 'Ajuste de tarde: ' : 'Franja orientativa: '}{formatLocalHHMM(projection.forecast.initialWindow.startAt, activeChild.timezone)}{projection.forecast.initialWindow.startAt !== projection.forecast.initialWindow.endAt && `–${formatLocalHHMM(projection.forecast.initialWindow.endAt, activeChild.timezone)}`}.</strong>{' '}
+          {projection.forecast.reason}{' '}
+          {projection.forecast.eveningPlan && <>Noche estimada a las {formatLocalHHMM(projection.forecast.eveningPlan.bedtimeAt, activeChild.timezone)}{projection.forecast.eveningPlan.napDurationMinutes !== null && `, con una siesta de ${projection.forecast.eveningPlan.napDurationMinutes} min`}.{' '}</>}
+          El plan no obliga a esperar ni a despertar al bebé.
+        </div>
+      )}
+      {projection.state === 'learning' && !activeChild.birthDate && (
+        <div className="notice-card">Añade la fecha de nacimiento para obtener una referencia inicial por edad.{' '}<Link href="/perfil">Editar perfil</Link></div>
+      )}
+      {projection.state === 'learning' && activeChild.birthDate && (
+        <div className="notice-card">La referencia por edad está disponible durante el primer año de vida. Si no corresponde, sigue registrando el sueño para obtener una estimación con historial.</div>
+      )}
       <h1 className="visually-hidden">Hoy · {activeChild.alias}</h1>
 
       {projection.state === 'conflict' && projection.conflictOptions && (
@@ -242,8 +257,8 @@ function HoyContent() {
                   <div className="event-title-row">
                     <span className="marker-shape" data-kind="FORECAST" aria-hidden="true" />
                     <span>
-                      Previsto:{' '}
-                      {projection.forecast.predictedKind === 'BED_TIME'
+                      {projection.forecast.initialWindow ? 'Referencia inicial: ' : 'Previsto: '}
+                      {projection.forecast.initialWindow ? 'Próximo descanso' : projection.forecast.predictedKind === 'BED_TIME'
                         ? 'Inicio nocturno'
                         : 'Siesta'}
                     </span>
