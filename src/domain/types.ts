@@ -43,6 +43,10 @@ export interface Forecast {
   neighborCount?: number;
   modelVersion?: string;
   reason: string;
+  /** Reference range for an initial, non-personalised estimate. */
+  initialWindow?: { startAt: string; endAt: string; observations: number };
+  /** Separate, uncalibrated evening plan; not a v0.2 prediction. */
+  eveningPlan?: { bedtimeAt: string; habitualBedtimeAt: string; napDurationMinutes: number | null; nights: number };
   /** v0.2-fase5: probabilidad estimada de inicio nocturno tras la 2.ª siesta. */
   probabilityBedtime?: number;
   /** v0.2-fase5: segunda franja cuando hay duda entre siesta adicional y noche. */

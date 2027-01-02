@@ -262,6 +262,7 @@ export function HogarScreen() {
                       value={childBirth}
                       onChange={(e) => setChildBirth(e.target.value)}
                     />
+        <p className="field-hint">La fecha permite mostrar una referencia inicial por edad antes de reunir historial.</p>
                   </div>
                   <button type="submit" className="btn btn-primary" disabled={busy}>
                     Agregar bebé

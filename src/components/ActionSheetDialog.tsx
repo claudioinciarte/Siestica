@@ -385,7 +385,7 @@ export function ActionSheetDialog({
           : projection.state === 'paused'
           ? 'En pausa'
           : projection.forecast?.predictedKind === 'NAP'
-          ? `Prevista ${formatLocalHHMM(projection.forecast.targetAt, activeChild.timezone)}`
+          ? `${projection.forecast.initialWindow ? 'Orientativa' : 'Prevista'} ${formatLocalHHMM(projection.forecast.targetAt, activeChild.timezone)}`
           : projection.forecast?.alternativeKind === 'NAP' && projection.forecast.alternativeTargetAt
           ? `Posible ${formatLocalHHMM(projection.forecast.alternativeTargetAt, activeChild.timezone)}`
           : 'Iniciar o registrar',

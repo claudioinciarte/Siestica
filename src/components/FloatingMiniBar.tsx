@@ -21,6 +21,7 @@ export function FloatingMiniBar({ onOpenKind, onOpenMenu }: FloatingMiniBarProps
   } = useSiestica();
 
   const progressPct = (() => {
+    if (projection.forecast?.initialWindow) return 0;
     if (projection.state === 'overdue') return 100;
     if (
       projection.state === 'awake' &&
@@ -152,6 +153,7 @@ export function FloatingMiniBar({ onOpenKind, onOpenMenu }: FloatingMiniBarProps
   }
 
   const isOverdue = projection.state === 'overdue';
+  const isBedtime = projection.forecast?.predictedKind === 'BED_TIME' && !projection.forecast.alternativeKind;
   const targetStr = projection.forecast
     ? formatLocalHHMM(projection.forecast.targetAt, activeChild.timezone)
     : null;
@@ -163,6 +165,7 @@ export function FloatingMiniBar({ onOpenKind, onOpenMenu }: FloatingMiniBarProps
   const targetText =
     targetStr && altTargetStr && hasAlternative ? `${targetStr} o ${altTargetStr}` : targetStr;
   const subLabel =
+    projection.forecast?.initialWindow ? `${targetText} · Orientativo` :
     projection.state === 'learning'
       ? projection.awakeMinutes !== null
         ? `Despierto ${formatMinutesEs(projection.awakeMinutes)}`
@@ -171,6 +174,7 @@ export function FloatingMiniBar({ onOpenKind, onOpenMenu }: FloatingMiniBarProps
       ? `${targetText} · Hace ${formatMinutesEs(Math.max(1, Math.abs(projection.deltaMinutes ?? 1)))}`
       : `${targetText} · Faltan ${formatMinutesEs(Math.max(0, projection.deltaMinutes ?? 0))}`;
   const titleLabel =
+    projection.forecast?.initialWindow ? projection.nextSleepLabel :
     projection.state === 'learning'
       ? 'Aprendiendo su ritmo'
       : hasAlternative
@@ -186,9 +190,9 @@ export function FloatingMiniBar({ onOpenKind, onOpenMenu }: FloatingMiniBarProps
       <button
         type="button"
         className="mini-bar-main"
-        onClick={() => onOpenKind('NAP')}
+        onClick={() => onOpenKind(isBedtime ? 'BED_TIME' : 'NAP')}
       >
-        <EventGlyph kind="NAP" size={34} />
+        <EventGlyph kind={isBedtime ? 'BED_TIME' : 'NAP'} size={34} />
         <span className="mini-bar-copy">
           <span className="mini-bar-title">{titleLabel}</span>
           <span className="mini-bar-sub tabular">{subLabel}</span>
@@ -205,8 +209,8 @@ export function FloatingMiniBar({ onOpenKind, onOpenMenu }: FloatingMiniBarProps
       <button
         type="button"
         className="mini-icon-btn mini-icon-btn-primary"
-        aria-label="Iniciar siesta ahora"
-        onClick={() => handleStartNap()}
+        aria-label={isBedtime ? "Registrar inicio nocturno" : "Iniciar siesta ahora"}
+        onClick={() => isBedtime ? onOpenKind('BED_TIME') : handleStartNap()}
       >
         <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M8 5.5v13l10.5-6.5L8 5.5Z" />

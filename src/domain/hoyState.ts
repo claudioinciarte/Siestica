@@ -30,6 +30,8 @@ import {
   predictFromSamples,
 } from './predictor';
 
+import { initialForecast, initialWakeRange, initialGap, initialNapCount, napDurationByOrdinal, eveningFit, EVENING_MODEL_VERSION } from './coldStart';
+
 export const FICTIONAL_DATE = '2027-01-15';
 
 /**
@@ -134,13 +136,25 @@ export function computeDemoForecast(
   const { completedCount, lastNapNetMin, totalNapNetMin } =
     summarizeCompletedNapsState(dayEvents);
 
+  if (child.id !== 'child-luna' && completedCount >= 2 && !getActiveNap(dayEvents) && !dayEvents.some(e=>e.kind === 'BED_TIME')) {
+    const evening = eveningFit(child,sortedAll,activeDate,Date.parse(anchorIso),anchorIso,completedCount);
+    if (evening) return {...evening,id:`evening-${child.id}-${lastWake.id}`,childId:child.id,anchorEventId:lastWake.id,modelVersion:EVENING_MODEL_VERSION};
+  }
+
   const { samples } = buildSamplesFromEvents(sortedAll);
-  const has42dSamples = samples.some((s) => {
+  const pastSamples = samples.filter((s) => {
     const diff = calendarDaysDiff(activeDate, s.day);
     return diff > 0 && diff <= 42;
   });
+  // Product gate, not a clinically validated cutoff: up to two complete previous days
+  // use the separate age/observation estimate, never modify the frozen v0.2 predictor.
+  const pastDays = new Set(pastSamples.map(s => s.day)).size;
+  if (pastDays < 3 && child.id !== 'child-luna' && initialWakeRange(child.birthDate, activeDate)) {
+    if (getActiveNap(dayEvents) || dayEvents.some(e => e.kind === 'BED_TIME')) return null;
+    return initialForecast(child, sortedAll, lastWake, activeDate);
+  }
 
-  if (has42dSamples) {
+  if (pastSamples.length > 0) {
     const pred = predictFromSamples(
       samples,
       activeDate,
@@ -191,8 +205,10 @@ export function computeDemoForecast(
     };
   }
 
-  // Respaldo solo si el perfil declara historial pero no se pasaron días previos (tests unitarios aislados)
-  if (!child.hasEnoughHistory) return null;
+  // Only the explicit fictional demo profile may use the old template.
+  if (!child.hasEnoughHistory || child.id !== 'child-luna') {
+    return null;
+  }
 
   if (completedCount < FALLBACK_NAP_TEMPLATE.length) {
     const slot = FALLBACK_NAP_TEMPLATE[completedCount];
@@ -255,9 +271,13 @@ export function computeDayPlan(params: {
     const diff = calendarDaysDiff(activeDate, s.day);
     return diff > 0 && diff <= 42;
   });
-  const useSimilaresChain = pastSamples.length > 0;
+  const provisional = child.id !== 'child-luna' && new Set(pastSamples.map(s => s.day)).size < 3 && Boolean(initialWakeRange(child.birthDate, activeDate));
+  const useSimilaresChain = pastSamples.length > 0 && !provisional;
 
   const recordedNaps = todayEvents.filter((e) => e.kind === 'NAP');
+  const knownAnchor = getLastWakeAnchor(todayEvents);
+  const observationCutoff = Math.min(nowMs, Date.parse(knownAnchor?.endedAt ?? knownAnchor?.startedAt ?? wakeEvent.startedAt));
+  const durationFor = (index: number, fallback: number) => child.id === 'child-luna' ? fallback : napDurationByOrdinal(child, allEvents, activeDate, observationCutoff, index, fallback);
   const slots: ScheduledNapSlot[] = [];
   let cursorWakeIso = wakeEvent.endedAt ?? wakeEvent.startedAt;
   let simPrevMin = 0;
@@ -299,6 +319,7 @@ export function computeDayPlan(params: {
           // Conservar duración de respaldo
         }
       }
+      estDurationMin = durationFor(idx, provisional ? (idx >= 3 ? 30 : 45) : estDurationMin);
       const pauseMin = Math.round(computeTotalPauseSeconds(nap.pauses, nowMs) / 60);
       const expectedEnd = shiftIsoMinutes(
         nap.startedAt,
@@ -335,7 +356,48 @@ export function computeDayPlan(params: {
     };
   }
 
-  if (!useSimilaresChain && !child.hasEnoughHistory) {
+  const addEvening = (decision: Pick<Forecast,'predictedKind'|'targetAt'|'eveningPlan'> | null) => {
+    if (!decision?.eveningPlan) return null;
+    if (decision.predictedKind === 'NAP') {
+      const index = slots.length+1;
+      slots.push({id:`evening-nap-${index}`,index,label:ordinalNapLabel(index),status:'predicted',startIso:decision.targetAt,endIso:new Date(Date.parse(decision.targetAt)+(decision.eveningPlan.napDurationMinutes ?? 30)*60000).toISOString()});
+    }
+    return decision.eveningPlan.bedtimeAt;
+  };
+  if (forecast?.eveningPlan) {
+    const bed = addEvening(forecast);
+    return {wakeIso:wakeEvent.startedAt,wakeEvent,bedtimeIso:bed,bedtimeEvent:null,bedtimeIsPredicted:bed !== null,naps:slots};
+  }
+
+  if (provisional || forecast?.initialWindow) {
+    const planCount = initialNapCount(child, allEvents, activeDate, observationCutoff);
+    // Under 3 months do not assume a daily rhythm: only the next rest.
+    const maxNaps = planCount ?? (slots.length + 1);
+    const addMinutes = (iso: string, minutes: number) => new Date(Date.parse(iso) + minutes*60000).toISOString();
+    let nextBed: string | null = null;
+    let first = !recordedNaps.some(n => n.endedAt === null);
+    while (slots.length < maxNaps || slots.length >= 2) {
+      const evening = eveningFit(child,allEvents,activeDate,observationCutoff,cursorWakeIso,slots.length);
+      if (evening) { nextBed = addEvening(evening); break; }
+      if (slots.length >= maxNaps) break;
+      const index = slots.length+1;
+      const gap = initialGap(child, allEvents, activeDate, observationCutoff, index);
+      if (!gap) break;
+      const startIso = first && forecast?.initialWindow ? forecast.targetAt : addMinutes(cursorWakeIso, gap.minutes);
+      if (planCount !== null && ((first && forecast?.predictedKind === 'BED_TIME') || (index >= 3 && getLocalMinutesOfDay(startIso, child.timezone) >= LATEST_PREDICTED_NAP_START_MIN))) { nextBed = startIso; break; }
+      first = false;
+      const endIso = addMinutes(startIso, durationFor(index,index >= 3 ? 30 : 45));
+      slots.push({id:`initial-nap-${index}`, index, label:ordinalNapLabel(index), startIso, endIso, status:'predicted'});
+      cursorWakeIso = endIso;
+    }
+    if (planCount !== null && !nextBed) {
+      const gap = initialGap(child, allEvents, activeDate, observationCutoff, slots.length+1);
+      nextBed = forecast?.initialWindow && forecast.predictedKind === 'BED_TIME' && first ? forecast.targetAt : gap ? addMinutes(cursorWakeIso,gap.minutes) : null;
+    }
+    return {wakeIso:wakeEvent.startedAt, wakeEvent, bedtimeIso:nextBed, bedtimeEvent:null, bedtimeIsPredicted:nextBed !== null, naps:slots};
+  }
+
+  if (!useSimilaresChain && (!child.hasEnoughHistory || child.id !== 'child-luna')) {
     return {
       wakeIso: wakeEvent.startedAt,
       wakeEvent,
@@ -355,6 +417,8 @@ export function computeDayPlan(params: {
 
     for (let step = 0; step < 5; step += 1) {
       const i = slots.length;
+      const evening = child.id !== 'child-luna' && (!firstStep || !forecast || forecast.eveningPlan) ? eveningFit(child,allEvents,activeDate,observationCutoff,cursorWakeIso,i) : null;
+      if (evening) { predictedBedIso = addEvening(evening); break; }
       const pred = predictFromSamples(
         pastSamples,
         activeDate,
@@ -393,7 +457,7 @@ export function computeDayPlan(params: {
         break;
       }
 
-      const dur = Math.max(25, pred.estimatedDurationMin);
+      const dur = durationFor(i+1, Math.max(25, pred.estimatedDurationMin));
       const endIso = shiftIsoMinutes(startIso, dur, child.timezone);
       const displayIdx = i + 1;
       slots.push({
@@ -506,11 +570,11 @@ export function deriveHoyProjection(params: {
   // Si hay muestras históricas reales en los 42 días previos, calcular la previsión para `activeDate`
   const computedFromHistory = computeDemoForecast(child, allEvents, activeDate);
   const forecastMatchesToday =
-    params.forecast?.anchorEventId != null &&
+    params.forecast?.anchorEventId != null && !params.forecast.initialWindow &&
     todayEvents.some((e) => e.id === params.forecast!.anchorEventId);
-  const effectiveForecast = forecastMatchesToday
+  const effectiveForecast = computedFromHistory?.initialWindow ? computedFromHistory : forecastMatchesToday
     ? params.forecast
-    : computedFromHistory ?? (todayEvents.length > 0 ? params.forecast : null);
+    : computedFromHistory ?? (todayEvents.length > 0 && !params.forecast?.initialWindow ? params.forecast : null);
 
   const dayPlan = computeDayPlan({
     child,
@@ -688,6 +752,16 @@ export function deriveHoyProjection(params: {
       : effectiveForecast.predictedKind === 'BED_TIME'
       ? 'Hora de dormir'
       : ordinalNapLabel(completedNapsCount + 1);
+
+  if (effectiveForecast.initialWindow) {
+    return {
+      state: 'awake', title: 'Próximo descanso orientativo', subtitle: effectiveForecast.reason,
+      headline: targetLabel, nextSleepLabel: effectiveForecast.predictedKind === 'BED_TIME' ? 'Inicio nocturno' : ordinalNapLabel(completedNapsCount+1), centerSubtext: effectiveForecast.eveningPlan ? 'Ajuste de tarde' : 'Estimación inicial',
+      primaryAction: 'start_nap', lastWakeIso, awakeMinutes, activeNap: null, activePause: null,
+      netSeconds: 0, pauseSeconds: 0, forecast: effectiveForecast, deltaMinutes,
+      todayEvents, conflictOptions: null, completedNapsCount, dayPlan,
+    };
+  }
 
   if (nowMs > targetMs) {
     const overdueMin = Math.max(1, Math.round((nowMs - targetMs) / 60000));

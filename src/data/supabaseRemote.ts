@@ -414,6 +414,8 @@ export async function publishForecastRpc(
     forecast: Forecast;
   }
 ): Promise<{ status: string; forecast_id?: string }> {
+  // Initial age-based estimates must not schedule predictive push reminders.
+  if (params.forecast.initialWindow) return { status: 'SKIPPED_INITIAL_WINDOW' };
   if (!params.forecast.anchorEventId) {
     return { status: 'SKIPPED_NO_ANCHOR' };
   }

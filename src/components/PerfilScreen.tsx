@@ -83,6 +83,7 @@ function ChildProfileForm({
           onChange={(e) => setBirthDate(e.target.value)}
           max={activeLocalDate}
         />
+        <p className="field-hint">La fecha permite mostrar una referencia inicial por edad antes de reunir historial.</p>
       </div>
 
       {error && (
